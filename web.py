@@ -208,6 +208,8 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     index = (ASSETS / 'index.html').read_bytes()
     if public_guest:
         index = index.replace(b'TAILNET ONLY', b'GUEST INVITE', 1)
+    elif loopback:
+        index = index.replace(b'TAILNET ONLY', b'LOOPBACK ONLY', 1)
     static = {
         '/': ('text/html', index),
         '/meeting.mjs': ('text/javascript', (ASSETS / 'meeting.mjs').read_bytes()),

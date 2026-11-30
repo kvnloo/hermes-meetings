@@ -7,7 +7,7 @@ rtc:
   enable_loopback_candidate: true
   tcp_port: 0
   udp_port: __RTC_PORT__
-  interfaces: {includes: ["lo0"]}
+  interfaces: {includes: ["__LOOPBACK_INTERFACE__"]}
   ips: {includes: ["127.0.0.1/32"]}
 room:
   auto_create: true

@@ -26,3 +26,21 @@ For optional owner voice set `meetings_voice_url` to a trusted loopback adapter 
 ## Tests and license
 
 `python -B run_tests.py` and `node --test web_codec_test.mjs web_approvals_test.mjs`. GPL-3.0-only except the separately licensed LiveKit browser SDK. Extracted from the Meetings work in z0live, not a replacement for the z0live plugin.
+
+### Loopback browser regression (local)
+
+The browser check requires a stock Hermes source checkout and its Python environment, a separate Python 3.14 media environment with `requirements.txt`, Chrome or Chromium, `lsof` and LiveKit Server on `PATH`. It needs TCP 7880 and UDP 7882 available. The unit CI does not provision these integration dependencies.
+
+Run only from a disposable, credential-free OS environment and Hermes profile. The check opts that profile into the six tools, seeds a synthetic note (not speech), uses separate headless browser profiles, and tears down its room and browsers. Do not run against an existing profile.
+
+```sh
+export HERMES_HOME="$(mktemp -d)"
+export HERMES_QA_SOURCE=/absolute/path/to/hermes-source
+export MEETINGS_QA_CHROME=/absolute/path/to/chrome
+export MEETINGS_QA_MEDIA_PYTHON=/absolute/path/to/media-venv/bin/python
+touch "$HERMES_HOME/.meetings-browser-qa"
+hermes plugins install https://github.com/kvnloo/hermes-meetings --ref "$PIN" --enable
+"$HERMES_PYTHON" -IB tests/browser/qualify.py "$PIN" "$HERMES_HOME/results"
+```
+
+Set `PIN` to the full revision under test and `HERMES_PYTHON` to the Hermes environment's Python executable. Run once per fresh profile. Exit 2 means a named regression assertion failed; setup errors are not browser results. `checks.json` and credential-free screenshots go to the chosen results directory; do not share the disposable profiles or raw room logs.

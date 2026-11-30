@@ -23,6 +23,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -113,7 +114,9 @@ def tailnet_ip() -> str:
 def config_yaml(mode: str, port: int = 7880, udp_port: int = 7882, ip: str = "") -> str:
     """livekit-server config pinned to one address. Keys are passed via LIVEKIT_KEYS, never written here."""
     if mode == "loopback":
+        loopback_interface = "lo0" if sys.platform == "darwin" else "lo"
         return (Path(__file__).with_name("lk-loopback.yaml").read_text()
+                .replace("__LOOPBACK_INTERFACE__", loopback_interface)
                 .replace("__SIGNAL_PORT__", str(int(port))).replace("__RTC_PORT__", str(int(udp_port))))
     elif mode == "tailnet":
         ip = ip or tailnet_ip()
