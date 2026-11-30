@@ -222,6 +222,43 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             await start_loopback(create_app(state=STATE, keys=KEYS, origin=ORIGIN))
 
 
+class OwnerEntryTests(unittest.TestCase):
+    """The private owner entry is typed into a fresh browser, never delivered as a link."""
+    LOOPBACK = {**STATE, 'mode': 'loopback', 'ip': '127.0.0.1', 'url': 'ws://127.0.0.1:7880', 'server_pid': 1}
+
+    def owner_cli(self, state, *argv):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from . import web as web_module
+        meeting = SimpleNamespace(state=lambda: state, keys=lambda: KEYS)
+        out, err = StringIO(), StringIO()
+        with patch(__package__ + '.web.Meetings', return_value=meeting), redirect_stdout(out), redirect_stderr(err):
+            web_module.main(['--state-dir', 'unused', *argv])
+        return out.getvalue(), err.getvalue()
+
+    def test_loopback_owner_entry_prints_origin_and_a_separate_owner_token_not_a_link(self):
+        out, err = self.owner_cli(self.LOOPBACK, '--loopback', '--port', '9555', '--owner-token')
+        origin, bearer = out.splitlines()
+        self.assertEqual(origin, 'http://127.0.0.1:9555/')
+        self.assertNotIn('#', out)
+        self.assertNotIn('token=', out)
+        claims = verify_token(bearer, KEYS, self.LOOPBACK)
+        self.assertEqual(claims['attributes']['hermes.role'], 'owner')
+        self.assertLessEqual(claims['exp'] - __import__('time').time(), 600)  # short-lived
+        self.assertIn('paste', err.lower())
+
+    def test_documented_owner_link_flag_is_the_same_private_entry(self):
+        out, _ = self.owner_cli(self.LOOPBACK, '--loopback', '--port', '9555', '--owner-link')
+        self.assertEqual(out.splitlines()[0], 'http://127.0.0.1:9555/')
+        self.assertNotIn('#', out)
+
+    def test_tailnet_owner_entry_uses_the_https_origin(self):
+        with patch(__package__ + '.web.tailnet_ip', return_value=STATE['ip']):
+            out, _ = self.owner_cli({**STATE, 'server_pid': 1}, '--hostname', 'fixture.example.ts.net', '--owner-token')
+        self.assertEqual(out.splitlines()[0], 'https://fixture.example.ts.net:9443/')
+        self.assertNotIn('#', out)
+
+
 class CloudSecretTests(unittest.TestCase):
     def test_cloud_keys_only_from_adapter(self):
         from .web import _cloud_keys

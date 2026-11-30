@@ -76,6 +76,15 @@ export function renderApproval(doc, root, envelope, { onApprove } = {}) {
   return null;
 }
 
+// Same-origin signaling for the two private transports the browser service serves: HTTPS (tailnet)
+// or this machine's loopback HTTP. Anything else, or an insecure context, gets no join.
+export function signalUrl(loc, secureContext) {
+  if (!secureContext) return null;
+  if (loc.protocol === 'https:') return `wss://${loc.host}`;
+  if (loc.protocol === 'http:' && (loc.hostname === '127.0.0.1' || loc.hostname === 'localhost')) return `ws://${loc.host}`;
+  return null;
+}
+
 if (typeof document !== 'undefined') run();
 
 function run() {
@@ -98,8 +107,9 @@ function run() {
   let invite = new URLSearchParams(location.hash.slice(1)).get('token') || '';
   if (location.hash) history.replaceState(null, '', location.pathname);
   if (invite.length > 8192) invite = '';
-  if (!window.isSecureContext || location.protocol !== 'https:' || !Room) {
-    status.textContent = 'Use the private HTTPS meeting address with a trusted certificate and a WebRTC browser.';
+  const signal = signalUrl(location, window.isSecureContext);
+  if (!signal || !Room) {
+    status.textContent = 'Use the private HTTPS meeting address with a trusted certificate, or this machine’s loopback address, and a WebRTC browser.';
     return;
   }
   if (invite) {
@@ -324,7 +334,7 @@ function run() {
       if (!result.ok) throw new Error('Invalid or expired meeting token.');
       session.info = await result.json();
       if (active !== session) return;
-      if (invite && session.info.role === 'owner') throw new Error('Owner access is not accepted from a link.');
+      if (invite && session.info.role === 'owner') throw new Error('Owner access is not accepted from a link. Paste your owner token instead.');
     } catch (error) {
       invite = '';
       reset(session, error instanceof TypeError ? 'Could not verify the meeting token.' : error.message);
@@ -339,7 +349,7 @@ function run() {
         throw new Error('Invalid meeting media endpoint.');
       }
       // Cloud uses the SDK's negotiated ICE servers, including TURN for restricted networks.
-      await room.connect(cloudUrl ?? `wss://${location.host}`, bearer,
+      await room.connect(cloudUrl ?? signal, bearer,
         cloudUrl ? { autoSubscribe: true } : { autoSubscribe: true, rtcConfig: { iceServers: [] } });
       if (active !== session) return;
       form.hidden = true;

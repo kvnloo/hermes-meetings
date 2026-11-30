@@ -12,6 +12,7 @@ import re
 import secrets
 import signal
 import ssl
+import sys
 import time
 from collections.abc import AsyncIterator
 from functools import lru_cache
@@ -596,7 +597,8 @@ def main(argv=None, *, cloud_secrets=None):
     parser.add_argument('--key-file')
     parser.add_argument('--cloud-room', help='Trusted JSON with mode=cloud, url, room and owner')
     parser.add_argument('--public-guest', action='store_true', help='Serve guests on loopback behind an HTTPS proxy')
-    parser.add_argument('--owner-link', action='store_true', help='Print a local room’s short-lived owner link to your private terminal')
+    parser.add_argument('--owner-token', '--owner-link', dest='owner_token', action='store_true',
+                        help='Print a local room’s browser address and a short-lived owner token to paste there')
     parser.add_argument('--issue-guest', choices=('full', 'view'), help='Print a private Cloud invite; do not start a server')
     parser.add_argument('--guest-name', default='')
     parser.add_argument('--ttl-minutes', type=int, default=30)
@@ -605,9 +607,9 @@ def main(argv=None, *, cloud_secrets=None):
     args = parser.parse_args(argv)
     if not args.loopback and not args.hostname:
         parser.error('--hostname is required unless --loopback')
-    if args.owner_link:
+    if args.owner_token:
         if args.cloud_room or args.public_guest or args.issue_guest:
-            parser.error('--owner-link is only for local rooms')
+            parser.error('--owner-token is only for local rooms')
         meeting = Meetings(args.state_dir)
         state = meeting.state()
         try:
@@ -620,7 +622,11 @@ def main(argv=None, *, cloud_secrets=None):
             token = mint(keys['key'], keys['secret'], state['owner'], state['room'], 'owner', ttl_s=600)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
-        print(origin + '/#' + urlencode({'token': token}))
+        # Owner credentials never travel in a link: the page only accepts them typed into the token field.
+        print('Open the address in a fresh browser window and paste the owner token (expires in 10 minutes). '
+              'Do not share either line.', file=sys.stderr)
+        print(origin + '/')
+        print(token)
     elif args.issue_guest:
         if not args.cloud_room or args.public_guest:
             parser.error('--issue-guest requires --cloud-room and no server mode')
