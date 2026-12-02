@@ -142,6 +142,12 @@ function run() {
     const connected = session.room.state === 'connected';
     const owner = session.info.role === 'owner';
     turboPanel.hidden = false;
+    const banner = el('turbo-banner');
+    banner.hidden = false;
+    banner.classList.toggle('on', state.on);
+    banner.textContent = state.on
+      ? 'TURBO ON. Text you send to Turbo leaves this private room for third-party model hosts. Do not share private information.'
+      : 'Turbo is off. Nothing from this room goes to third-party model hosts.';
     el('turbo-status').textContent = state.on ? 'Turbo on' : 'Turbo off';
     el('turbo-disclosure').textContent = state.disclosure;
     turboConsent.hidden = !connected || !owner || !state.available || state.on;
@@ -315,7 +321,7 @@ function run() {
     if (active !== session) return;
     active = undefined;
     clearTimeout(session.turboTimer);
-    turboPanel.hidden = turboConsent.hidden = turboForm.hidden = true;
+    turboPanel.hidden = turboConsent.hidden = turboForm.hidden = el('turbo-banner').hidden = true;
     turboForm.reset();
     turboNote.textContent = '';
     turboTurns.replaceChildren();
