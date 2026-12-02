@@ -2,6 +2,11 @@
 
     python tests/browser/depth_proof.py OUT_DIR SENDER_CLIP.y4m VIEWER_CLIP.y4m
     DEPTH_PROOF_SOURCE=phone python tests/browser/depth_proof.py ...   # T2: phone + depth bot instead
+    DEPTH_PROOF_SOURCE=phone DEPTH_PROOF_SIDE=side.y4m DEPTH_PROOF_TRUTH=truth.json python ...  # two phones, fused
+
+With DEPTH_PROOF_SIDE a second capture-only phone films the same person from another angle (SENDER_CLIP is the
+first phone's view) and the bot fuses the two (--baseline-cm/--hfov from DEPTH_PROOF_TRUTH, which also holds the
+true face distance the bot's measurement is checked against).
 
 Needs livekit-server, Google Chrome (MEETINGS_QA_CHROME), ffmpeg, the repo requirements plus `websockets`, and the
 fetched depth assets. It creates no credentials of its own beyond the throwaway loopback room it starts and stops.
@@ -40,6 +45,8 @@ W, H, FPS = 640, 480, 30
 BITS, BLOCK = 10, 16  # frame number, LSB first, as 16 px black/white blocks along the top-left edge, + parity
 checks = {}
 PHONE = os.environ.get('DEPTH_PROOF_SOURCE') == 'phone'  # T2: a capture-only phone + the depth bot make the depth
+SIDE = os.environ.get('DEPTH_PROOF_SIDE')  # T2 fusion: a second phone's camera, same person, another angle
+TRUTH = json.loads(Path(os.environ['DEPTH_PROOF_TRUTH']).read_text()) if SIDE else None
 CLIP_SECONDS = 40
 
 RECORD = """(() => {
@@ -168,7 +175,7 @@ class Browser:
             '--disable-backgrounding-occluded-windows', f'--window-size={width},{height}',
             '--remote-debugging-port=0', f'--user-data-dir={self.profile}', 'about:blank'],
             stdout=subprocess.DEVNULL, stderr=self.log)
-        port = wait_for(lambda: (self.profile / 'DevToolsActivePort').read_text().splitlines()[0])
+        port = wait_for(lambda: ((self.profile / 'DevToolsActivePort').read_text().splitlines() or [None])[0])
         targets = json.loads(urlopen(f'http://127.0.0.1:{port}/json/list', timeout=3).read())
         self.ws = connect(next(t['webSocketDebuggerUrl'] for t in targets if t['type'] == 'page'), max_size=64_000_000,
                           open_timeout=10)
@@ -279,22 +286,35 @@ def latency(sent, seen, loop):
 
 
 def rendered_parallax(clip, ts, xs):
-    """Measured from pixels: the remote person's red-lip centroid in each recorded frame against the tracked eye x."""
+    """Measured from pixels: where the remote person is drawn in each recorded frame against the tracked eye x.
+    The point tracked is the red-lip centroid when the clip has red lips (akiyo), else the centroid of the drawn
+    person (the masked background renders black)."""
     w, h = map(int, subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height',
                                     '-of', 'csv=p=0', str(clip)], capture_output=True, text=True, check=True).stdout.split(','))
     raw = subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(clip), '-vf', 'fps=10', '-f', 'rawvideo',
                           '-pix_fmt', 'rgb24', '-'], capture_output=True, check=True).stdout
-    pairs = []
-    for i, f in enumerate(np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3).astype(int)):
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, h, w, 3).astype(int)
+    found = {'lips': [], 'person': []}
+    for i, f in enumerate(frames):
+        eye = float(np.interp(i / 10, ts, xs))
         lips = (f[..., 0] > 150) & (f[..., 1] < 80) & (f[..., 2] < 90)
-        lips[:, int(w * 0.7):] = False  # not the webcam inset
+        person = f.max(axis=2) > 24
+        person[int(h * 0.35):] = False  # the head: a calibration board may come and go at chest height
+        for m in (lips, person):
+            m[:, int(w * 0.7):] = False  # not the webcam inset
         if lips.sum() >= 30:
-            pairs.append((float(np.interp(i / 10, ts, xs)), float(np.nonzero(lips)[1].mean())))
-    pairs = np.array(pairs)
+            found['lips'].append((eye, float(np.nonzero(lips)[1].mean())))
+        if person.sum() >= 500:
+            found['person'].append((eye, float(np.nonzero(person)[1].mean())))
+    tracker = 'lips' if len(found['lips']) >= len(frames) / 2 else 'person'
+    pairs = np.array(found[tracker])
+    if len(pairs) < 10:
+        return {'frames': len(pairs), 'tracker': tracker, 'px_per_cm': None, 'residual_px': None, 'canvas_px': [w, h]}
     slope, intercept = np.polyfit(pairs[:, 0], pairs[:, 1], 1)
     resid = pairs[:, 1] - (intercept + slope * pairs[:, 0])
-    return {'frames': len(pairs), 'px_per_cm': round(float(slope), 2), 'residual_px': round(float(resid.std()), 1),
-            'lip_x_range_px': [round(float(pairs[:, 1].min())), round(float(pairs[:, 1].max()))], 'canvas_px': [w, h]}
+    return {'frames': len(pairs), 'tracker': tracker, 'px_per_cm': round(float(slope), 2),
+            'residual_px': round(float(resid.std()), 1),
+            'x_range_px': [round(float(pairs[:, 1].min())), round(float(pairs[:, 1].max()))], 'canvas_px': [w, h]}
 
 
 def summary(xs):
@@ -354,12 +374,26 @@ def main():
             check('capture-only device: camera on, no mic/share/3D controls, subscribes to nothing',
                   c.js("['#mic', '#share', '#depth'].every((id) => document.querySelector(id).hidden)"
                        " && document.querySelectorAll('#tracks figure').length === 1"), capture['identity'])
-            bot = subprocess.Popen([sys.executable, '-B', '-m', 'hermes_meetings.depth_bot', '--state-dir', str(state)],
-                                   env=env, stdout=(OUT / 'depth-bot.log').open('wb'), stderr=subprocess.STDOUT)
+            fusion = []
+            if SIDE:
+                side = meeting.invite('', 'capture', 30, capture_of=sender_invite['identity'])
+                c2 = Browser('phone-2', Path(SIDE).resolve(), 800, 600)
+                browsers.append(c2)
+                c2.cdp('Page.navigate', url=origin + '/#token=' + side['token'])
+                assert wait_for(lambda: c2.js("document.readyState === 'complete' && !document.querySelector('#join').disabled"))
+                c2.click('#join')
+                assert wait_for(lambda: c2.js("!!document.querySelector('#tracks figure video')"), tries=300), 'phone 2 off'
+                fusion = ['--baseline-cm', str(TRUTH['baseline_cm']), '--hfov', str(TRUTH['hfov_deg']), '--fuse-every', '3']
+            bot = subprocess.Popen([sys.executable, '-B', '-m', 'hermes_meetings.depth_bot', '--state-dir', str(state),
+                                    *fusion], env=env, stdout=(OUT / 'depth-bot.log').open('wb'), stderr=subprocess.STDOUT)
             children.append(bot)
             sent = wait_for(lambda: b'rgbd.published' in (OUT / 'depth-bot.log').read_bytes(), tries=1200)
             check('depth bot publishes rgbd for the sender from the phone view', sent,
                   (OUT / 'depth-bot.log').read_text()[-300:])
+            if SIDE:  # the fixture loops drift into a moment where both phones see the board (at most ~2 min)
+                posed = wait_for(lambda: b'capture.pose' in (OUT / 'depth-bot.log').read_bytes(), tries=2000)
+                check('depth bot locates the second phone from the board', posed,
+                      next((x for x in (OUT / 'depth-bot.log').read_text().splitlines() if 'capture.pose' in x), ''))
             ref3d = c
         else:
             s.click('#depth')
@@ -452,8 +486,11 @@ def main():
         check('no jitter at rest: under 0.3 cm std', spans and max(x.std() for x in spans) < 0.3, results['eye']['rest_jitter_cm'])
         results['parallax'] = rendered_parallax(OUT / 'depth-proof.mp4', ts, xs)
         results['screen'] = v.js("({ width: screen.width, dpr: devicePixelRatio, screenCm: 34 })")
-        check('rendered parallax follows the head: lips move over 3 px per cm, fit residual under 10 px',
-              results['parallax']['px_per_cm'] > 3 and results['parallax']['residual_px'] < 10, results['parallax'])
+        par = results['parallax']
+        # Smoothness relative to how far the tracked point moves: a pixel threshold would depend on canvas size.
+        check('rendered parallax follows the head: the person moves over 3 px per cm, fit residual under 10% of '
+              'the motion', par['px_per_cm'] is not None and par['px_per_cm'] > 3
+              and par['residual_px'] < 0.1 * (par['x_range_px'][1] - par['x_range_px'][0]), par)
         for name, i in (('viewer-3d-left.jpg', int(np.argmin(xs))), ('viewer-3d-right.jpg', int(np.argmax(xs))),
                         ('viewer-3d-rest.jpg', int(np.argmin(np.abs(xs - np.median(xs)) + speed)))):
             subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-ss', f'{ts[i]:.2f}', '-i', str(OUT / 'depth-proof.mp4'),
@@ -465,6 +502,21 @@ def main():
         if p.get('n') and d.get('n'):
             results['added_latency_ms_p50'] = round(d['p50'] - p['p50'], 1)
         check('latency measured on both paths', p.get('n', 0) > 50 and d.get('n', 0) > 20, f"plain {p} 3d {d}")
+        if SIDE:  # every fusion measurement the bot made over the run
+            relief = [json.loads(x) for x in (OUT / 'depth-bot.log').read_text().splitlines() if '"rgbd.relief"' in x]
+            got = [r for r in relief if r['distance_cm']]
+            true = TRUTH['main']['face_distance_cm']
+            why = {w: sum(r.get('why') == w for r in relief) for w in {r.get('why') for r in relief}}
+            results['fusion'] = {'truth': TRUTH, 'measurements': len(relief), 'fused': len(got), 'why': why,
+                                 'distance_cm': [r['distance_cm'] for r in got], 'k': [r['k'] for r in got],
+                                 'ms': [r['ms'] for r in got]}
+            check('depth bot fuses the second phone into the person\'s depth: at least 3 measurements', len(got) >= 3,
+                  f'{len(got)}/{len(relief)} measurements fused: {why}')
+            if got:
+                err = abs(statistics.median(results['fusion']['distance_cm']) - true) / true
+                results['fusion']['distance_err'] = round(err, 4)
+                check('fused distance matches the true face distance: median within 10%', err < 0.10 and len(got) >= 3,
+                      f"{results['fusion']['distance_cm']} cm vs {true} cm")
     finally:
         for b in browsers:
             (OUT / f'console-{b.label}.log').write_text('\n'.join(b.console))
