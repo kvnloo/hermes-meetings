@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit
 
+from . import depth_assets
 from .server import Meetings, TAILNET, mint, tailnet_ip
 
 ASSETS = Path(__file__).with_name('web_assets')
 SDK = 'livekit-client-2.18.5.umd.js'
 SDK_SHA256 = '4d3190de3ff59244a0aa11a8389f576bc49ab3908c81047ebd9113ce89fd20f2'
-ROLES = ('owner', 'full', 'view')
+ROLES = ('owner', 'full', 'view', 'capture')
 
 
 def _loopback_origin(value):
@@ -116,14 +117,14 @@ def verify_token(token, keys, state, *, now=None):
     return claims
 
 
-def issue_invite(meeting, origin, name='', role='view', ttl_minutes=120):
+def issue_invite(meeting, origin, name='', role='view', ttl_minutes=120, capture_of=''):
     """Trusted local controller only. Issue a distinct guest identity; never mint an owner link."""
     state = meeting.state()
     origin = _loopback_origin(origin) if state.get("mode") == "loopback" else _origin(origin)
     if not state or not meeting.owns(state, 'server_pid'):
         raise ValueError('no meeting owned by this controller')
     _upstream(state)
-    return _invite(state, meeting.keys(), origin, name, role, ttl_minutes)
+    return _invite(state, meeting.keys(), origin, name, role, ttl_minutes, capture_of)
 
 
 def issue_cloud_invite(state, keys, origin, name='', role='full', ttl_minutes=30):
@@ -131,18 +132,23 @@ def issue_cloud_invite(state, keys, origin, name='', role='full', ttl_minutes=30
     return _invite(state, keys, _guest_origin(origin), name, role, ttl_minutes)
 
 
-def _invite(state, keys, origin, name, role, ttl_minutes):
-    if role not in ('view', 'full'):
-        raise ValueError('only view/full guest links can be issued')
+def _invite(state, keys, origin, name, role, ttl_minutes, capture_of=''):
+    if role not in ('view', 'full', 'capture'):
+        raise ValueError('only view/full/capture guest links can be issued')
+    if role == 'capture':  # an extra camera for one person, by default the owner's own phone
+        capture_of = capture_of or state['owner']
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', capture_of):
+            raise ValueError('capture_of must be a participant identity')
     if type(ttl_minutes) is not int or not 1 <= ttl_minutes <= 360:
         raise ValueError('ttl_minutes must be an integer from 1 to 360')
     if not isinstance(name, str) or len(name) > 80 or any(ord(char) < 32 for char in name):
         raise ValueError('invalid guest name')
-    identity = 'guest-' + secrets.token_hex(12)
+    identity = f'{capture_of}#cam-{secrets.token_hex(4)}' if role == 'capture' else 'guest-' + secrets.token_hex(12)
     if identity == state['owner']:
         raise ValueError('reserved owner identity')
     token = mint(keys['key'], keys['secret'], identity, state['room'], role,
-                 name=name.strip() or ('Viewer' if role == 'view' else 'Guest'), ttl_s=ttl_minutes * 60)
+                 name=name.strip() or {'view': 'Viewer', 'capture': 'Camera'}.get(role, 'Guest'), ttl_s=ttl_minutes * 60,
+                 capture_of=capture_of if role == 'capture' else '')
     return {'ok': True, 'identity': identity, 'role': role, 'room': state['room'],
             'link': origin + '/#' + urlencode({'token': token}), 'expires_minutes': ttl_minutes}
 
@@ -215,11 +221,20 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
         '/meeting.mjs': ('text/javascript', (ASSETS / 'meeting.mjs').read_bytes()),
         '/meeting.css': ('text/css', (ASSETS / 'meeting.css').read_bytes()),
         '/' + SDK: ('text/javascript', sdk),
+        **depth_assets.code(),
     }
+    # The opt-in 3D view needs its pinned models; without a verified fetch the page never offers it.
+    vendor = depth_assets.verified()
+    if vendor:
+        static['/depth/manifest.json'] = ('application/json', json.dumps(
+            {'base': f'/depth/vendor/{depth_assets.VERSION}/'}).encode())
     headers = {
-        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; "
-        f"connect-src 'self' {connect}; media-src 'self' blob:; "
+        # wasm-unsafe-eval and workers run the vendored same-origin depth/face models; no remote script runs.
+        'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+        f"connect-src 'self' {connect}; media-src 'self' blob:; worker-src 'self' blob:; "
         "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        # Cross-origin isolation enables multi-threaded WASM inference when WebGPU is unavailable.
+        'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp',
         'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store', 'Permissions-Policy': 'camera=(self), microphone=(self), display-capture=(self)',
     }
@@ -234,8 +249,10 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
 
     app = web.Application(middlewares=[boundary], client_max_size=4096)
 
-    async def response_headers(_request, response):
+    async def response_headers(request, response):
         response.headers.update(headers)
+        if request.path.startswith('/depth/vendor/') and response.status == 200:
+            response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'  # URL carries the pin version
 
     app.on_response_prepare.append(response_headers)
 
@@ -287,6 +304,12 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     async def asset(request):
         content_type, body = static[request.path]
         return web.Response(body=body, content_type=content_type)
+
+    async def vendor_file(request):
+        if not vendor or request.match_info['version'] != depth_assets.VERSION or request.match_info['name'] not in vendor:
+            raise web.HTTPNotFound()
+        path, content_type = vendor[request.match_info['name']]
+        return web.FileResponse(path, headers={'Content-Type': content_type})
 
     def authorize(request, *, signal_token=False):
         auth = request.headers.get('Authorization', '')
@@ -414,6 +437,7 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
 
     for path in static:
         app.router.add_get(path, asset)
+    app.router.add_get('/depth/vendor/{version}/{name}', vendor_file)
     app.router.add_get('/api/session', session_info, allow_head=False)
     if journal is not None:
         app.router.add_get('/api/approvals', approvals, allow_head=False)

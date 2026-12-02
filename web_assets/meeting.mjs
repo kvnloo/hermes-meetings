@@ -1,3 +1,5 @@
+import { createDepth } from './depth/depth.mjs';
+
 export function publishDefaults(supportsAV1) {
   return supportsAV1 ? {
     videoCodec: 'av1', scalabilityMode: 'L3T3', backupCodec: { codec: 'vp8' }, simulcast: true, red: true,
@@ -119,9 +121,12 @@ function run() {
   join.disabled = false;
   let active;
   const tiles = new Map();
+  const depth = createDepth({ RoomEvent, Track, button: el('depth'), notice });
 
   function attach(track, publication, participant, local = false) {
-    if (tiles.has(track) || (local && track.kind !== Track.Kind.Video)) return;
+    if (tiles.has(track) || (local && track.kind !== Track.Kind.Video) || depth.owns(publication)) return;
+    // A capture-only device (someone's extra phone camera) feeds the depth bot; it is not a person in the grid.
+    if (!local && participant.attributes?.['hermes.role'] === 'capture') return void publication.setSubscribed(false);
     const tile = document.createElement(track.kind === Track.Kind.Video ? 'figure' : 'div');
     const media = track.attach();
     media.autoplay = true;
@@ -232,6 +237,7 @@ function run() {
     approvalNote.textContent = '';
     approvalForm.reset();
     session.token = '';
+    depth.leave();
     for (const track of tiles.keys()) detach(track);
     controls.hidden = true;
     el('notes-panel').hidden = true;
@@ -255,7 +261,7 @@ function run() {
       [share, local.isScreenShareEnabled, 'Stop sharing', 'Share screen', navigator.mediaDevices?.getDisplayMedia],
     ];
     for (const [button, enabled, on, off, supported] of flags) {
-      button.hidden = !publish || !supported;
+      button.hidden = !publish || !supported || (info.role === 'capture' && button !== camera); // a camera-only device
       button.setAttribute('aria-pressed', String(enabled));
       button.textContent = enabled ? on : off;
     }
@@ -349,12 +355,16 @@ function run() {
         throw new Error('Invalid meeting media endpoint.');
       }
       // Cloud uses the SDK's negotiated ICE servers, including TURN for restricted networks.
+      const autoSubscribe = session.info.role !== 'capture';
       await room.connect(cloudUrl ?? signal, bearer,
-        cloudUrl ? { autoSubscribe: true } : { autoSubscribe: true, rtcConfig: { iceServers: [] } });
+        cloudUrl ? { autoSubscribe } : { autoSubscribe, rtcConfig: { iceServers: [] } });
       if (active !== session) return;
       form.hidden = true;
       controls.hidden = false;
       showConnected();
+      if (session.info.role === 'capture') {
+        void room.localParticipant.setCameraEnabled(true).then(sync, () => { notice.textContent = 'Camera unavailable.'; });
+      } else void depth.join(room, !!session.info.canPublish && !!navigator.mediaDevices);
       if (session.info.approvals === true && session.info.role === 'owner') {
         try { zoneField.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* leave blank: owner must type a zone */ }
         panel.hidden = false;

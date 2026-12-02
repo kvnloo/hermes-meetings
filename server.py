@@ -32,7 +32,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-ROLES = ("owner", "full", "view", "bot")
+ROLES = ("owner", "full", "view", "bot", "capture")
 MEET_CLIENT = "http://127.0.0.1:3000/custom"  # trusted, self-hosted livekit-examples/meet
 TAILNET = ipaddress.ip_network((0x64400000, 10))
 _CHILDREN: dict[int, subprocess.Popen] = {}
@@ -66,25 +66,32 @@ def _b64(raw: bytes) -> str:
 
 
 def mint(key: str, secret: str, identity: str, room: str, role: str, *, name: str = "", ttl_s: int = 6 * 3600,
-         now: Optional[float] = None) -> str:
+         now: Optional[float] = None, capture_of: str = "") -> str:
     """A LiveKit access token (HS256 JWT) whose grants follow the role. Identity comes from this signed token,
-    never from voice."""
+    never from voice. A "capture" token is an extra camera (a phone at another angle) for the person capture_of:
+    it may publish only a camera and subscribes to nothing."""
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
+    if (role == "capture") != bool(capture_of):
+        raise ValueError("capture_of names the person a capture device films, and only for the capture role")
+    attributes = {"hermes.role": role, **({"hermes.capture_of": capture_of} if capture_of else {})}
     video: Dict[str, Any] = {"roomJoin": True, "room": room, "canSubscribe": True, "canUpdateOwnMetadata": False}
     if role == "owner":
         video.update(canPublish=True, canPublishData=True)
     elif role == "full":
         video.update(canPublish=True, canPublishData=True,
-                     canPublishSources=["microphone", "camera", "screen_share", "screen_share_audio"])
+                     # "unknown" carries the opt-in rgbd (color|depth) track; see web_assets/depth/rgbd.mjs.
+                     canPublishSources=["microphone", "camera", "screen_share", "screen_share_audio", "unknown"])
     elif role == "view":
         video.update(canPublish=False, canPublishData=False)
     elif role == "bot":
         video.update(canPublish=True, canPublishData=True, canUpdateOwnMetadata=True,
-                     canPublishSources=["microphone", "screen_share"])
+                     canPublishSources=["microphone", "screen_share", "unknown"])
+    elif role == "capture":
+        video.update(canPublish=True, canPublishData=False, canSubscribe=False, canPublishSources=["camera"])
     iat = int(now if now is not None else time.time())
     claims = {"iss": key, "sub": identity, "name": name or identity, "nbf": iat - 5, "exp": iat + int(ttl_s),
-              "video": video, "attributes": {"hermes.role": role}}
+              "video": video, "attributes": attributes}
     head = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     body = _b64(json.dumps(claims, separators=(",", ":")).encode())
     sig = hmac.new(secret.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
@@ -303,23 +310,28 @@ class Meetings:
         _CHILDREN[proc.pid] = proc
         return proc.pid
 
-    def invite(self, identity: str = "", role: str = "full", ttl_minutes: int = 120) -> Dict[str, Any]:
+    def invite(self, identity: str = "", role: str = "full", ttl_minutes: int = 120,
+               capture_of: str = "") -> Dict[str, Any]:
         state = self.state()
         if not state or not self.owns(state, "server_pid"):
             return {"ok": False, "error": "no meeting running; call meetings_start first"}
-        if role not in ("owner", "full", "view"):
-            return {"ok": False, "error": "role must be owner, full or view"}
+        if role not in ("owner", "full", "view", "capture"):
+            return {"ok": False, "error": "role must be owner, full, view or capture"}
         if not 1 <= ttl_minutes <= 360:
             return {"ok": False, "error": "ttl_minutes must be between 1 and 360"}
         if role == "owner":
             identity = state["owner"]  # the owner identity is fixed: whoever holds it is treated as the owner
+        elif role == "capture":
+            capture_of = "".join(c for c in (capture_of or state["owner"]) if c.isalnum() or c in "-_.")[:64]
+            identity = f"{capture_of}#cam-{secrets.token_hex(3)}"
         else:
             base = "".join(c for c in (identity or role) if c.isalnum() or c in "-_")[:32] or role
             identity = base if base.startswith("guest-") else f"guest-{base}"
             if identity == state["owner"]:
                 return {"ok": False, "error": "that identity is reserved for the owner"}
         keys = self.keys()
-        token = mint(keys["key"], keys["secret"], identity, state["room"], role, ttl_s=int(ttl_minutes) * 60)
+        token = mint(keys["key"], keys["secret"], identity, state["room"], role, ttl_s=int(ttl_minutes) * 60,
+                     capture_of=capture_of if role == "capture" else "")
         link = None if role == "owner" else f"{self.meet_url}?" + urllib.parse.urlencode({
             "liveKitUrl": state["url"], "token": token})
         note = ("Loopback server: only clients on this machine can join." if state["mode"] == "loopback" else
