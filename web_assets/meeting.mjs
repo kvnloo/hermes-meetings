@@ -29,7 +29,7 @@ export function localToIso(date, time, zone, addMinutes = 0) {
 
 // A refresh nudge is only the bot's hermes.approvals signal; its payload is never read.
 export function isApprovalNudge(topic, participant) {
-  return topic === 'hermes.approvals' && !!participant && participant.identity === 'z0'
+  return topic === 'hermes.approvals' && !!participant && participant.identity === 'hermes-bot'
     && (participant.attributes || {})['hermes.role'] === 'bot';
 }
 

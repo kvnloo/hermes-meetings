@@ -26,13 +26,14 @@ test('explicit zone converts to ISO Z, including DST and invalid input', () => {
   assert.equal(localToIso('', '10:00', 'UTC'), null);
 });
 
-test('only the z0 bot signal on hermes.approvals is a nudge', () => {
-  const bot = { identity: 'z0', attributes: { 'hermes.role': 'bot' } };
+test('only the hermes-bot signal on hermes.approvals is a nudge', () => {
+  const bot = { identity: 'hermes-bot', attributes: { 'hermes.role': 'bot' } };
   assert.equal(isApprovalNudge('hermes.approvals', bot), true);
   assert.equal(isApprovalNudge('other', bot), false);
+  assert.equal(isApprovalNudge('hermes.approvals', { identity: 'z0', attributes: { 'hermes.role': 'bot' } }), false);
   assert.equal(isApprovalNudge('hermes.approvals', { identity: 'guest-a', attributes: { 'hermes.role': 'bot' } }), false);
-  assert.equal(isApprovalNudge('hermes.approvals', { identity: 'z0', attributes: { 'hermes.role': 'full' } }), false);
-  assert.equal(isApprovalNudge('hermes.approvals', { identity: 'z0' }), false);
+  assert.equal(isApprovalNudge('hermes.approvals', { identity: 'hermes-bot', attributes: { 'hermes.role': 'full' } }), false);
+  assert.equal(isApprovalNudge('hermes.approvals', { identity: 'hermes-bot' }), false);
   assert.equal(isApprovalNudge('hermes.approvals', undefined), false);
 });
 
