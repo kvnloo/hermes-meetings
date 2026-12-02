@@ -119,6 +119,94 @@ function run() {
   join.disabled = false;
   let active;
   const tiles = new Map();
+  const turboPanel = el('turbo-panel');
+  const turboConsent = el('turbo-consent');
+  const turboForm = el('turbo-form');
+  const turboText = el('turbo-text');
+  const turboNote = el('turbo-note');
+  const turboTurns = el('turbo-turns');
+
+  async function turboCall(session, suffix = '', data) {
+    const headers = { Authorization: `Bearer ${session.token}` };
+    if (data) headers['Content-Type'] = 'application/json';
+    const response = await fetch('/api/turbo' + suffix, {
+      headers, method: data ? 'POST' : 'GET', body: data && JSON.stringify(data),
+      cache: 'no-store', redirect: 'error', credentials: 'omit',
+    });
+    if (!response.ok) throw new Error('Turbo request not accepted.');
+    return response.json();
+  }
+
+  function showTurbo(session, state) {
+    if (active !== session || state.epoch !== session.info.turbo.epoch) return;
+    const connected = session.room.state === 'connected';
+    const owner = session.info.role === 'owner';
+    turboPanel.hidden = false;
+    el('turbo-status').textContent = state.on ? 'Turbo on' : 'Turbo off';
+    el('turbo-disclosure').textContent = state.disclosure;
+    turboConsent.hidden = !connected || !owner || !state.available || state.on;
+    turboForm.hidden = !connected || !state.on || session.info.role === 'view';
+    const turns = state.turns || [];
+    el('turbo-send').disabled = turns.some(turn => !turn.fastDone || !turn.deepDone);
+    const signature = JSON.stringify(turns);
+    if (session.turboSignature === signature) return;
+    session.turboSignature = signature;
+    const rows = turns.filter(turn => turn.epoch === state.epoch).map(turn => {
+      const row = document.createElement('li');
+      row.dataset.turn = String(turn.id);
+      const line = (className, text) => {
+        const p = document.createElement('p');
+        p.className = className;
+        p.textContent = text;
+        row.append(p);
+      };
+      line('turbo-ask', `${turn.speaker}: ${turn.text}`);
+      if (turn.fast) line('turbo-fast', `Turbo reply: ${turn.fast}`);
+      else if (turn.fastDone) line('turbo-fast', 'No qualified short reply.');
+      if (turn.deep) line('turbo-deep', `Turbo follow-up: ${turn.deep}`);
+      if (owner && !turn.deepDone) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Cancel follow-up';
+        button.addEventListener('click', () => void mutateTurbo(session, '/cancel-deep', {id: turn.id}));
+        row.append(button);
+      }
+      return row;
+    });
+    turboTurns.replaceChildren(...rows);
+  }
+
+  async function refreshTurbo(session) {
+    try {
+      if (session.room.state === 'connected') showTurbo(session, await turboCall(session));
+    } catch {
+      if (active === session) turboForm.hidden = turboConsent.hidden = true;
+    } finally {
+      if (active === session) session.turboTimer = setTimeout(() => void refreshTurbo(session), 250);
+    }
+  }
+
+  async function mutateTurbo(session, suffix, data) {
+    if (!session?.info?.turbo || session.room.state !== 'connected' || session.turboSending) return false;
+    session.turboSending = true;
+    turboNote.textContent = '';
+    try {
+      await turboCall(session, suffix, {...data, epoch: session.info.turbo.epoch});
+      return active === session;
+    } catch {
+      if (active === session) turboNote.textContent = 'Turbo did not accept that request.';
+      return false;
+    } finally {
+      session.turboSending = false;
+    }
+  }
+
+  turboConsent.addEventListener('click', () => void mutateTurbo(active, '/consent', {accept: true}));
+  turboForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const text = turboText.value;
+    if (await mutateTurbo(active, '', {text}) && turboText.value === text) turboForm.reset();
+  });
 
   function attach(track, publication, participant, local = false) {
     if (tiles.has(track) || (local && track.kind !== Track.Kind.Video)) return;
@@ -226,6 +314,11 @@ function run() {
   function reset(session, text) {
     if (active !== session) return;
     active = undefined;
+    clearTimeout(session.turboTimer);
+    turboPanel.hidden = turboConsent.hidden = turboForm.hidden = true;
+    turboForm.reset();
+    turboNote.textContent = '';
+    turboTurns.replaceChildren();
     stopApprovals(session);
     panel.hidden = true;
     approvalView.replaceChildren();
@@ -316,6 +409,7 @@ function run() {
     room.on(RoomEvent.Reconnecting, () => {
       if (active !== session) return;
       status.textContent = 'Reconnecting…';
+      turboForm.hidden = turboConsent.hidden = true;
       sync();
     });
     const showConnected = () => {
@@ -335,6 +429,7 @@ function run() {
       session.info = await result.json();
       if (active !== session) return;
       if (invite && session.info.role === 'owner') throw new Error('Owner access is not accepted from a link. Paste your owner token instead.');
+      if (session.info.turbo) showTurbo(session, session.info.turbo);
     } catch (error) {
       invite = '';
       reset(session, error instanceof TypeError ? 'Could not verify the meeting token.' : error.message);
@@ -355,6 +450,7 @@ function run() {
       form.hidden = true;
       controls.hidden = false;
       showConnected();
+      if (session.info.turbo) void refreshTurbo(session);
       if (session.info.approvals === true && session.info.role === 'owner') {
         try { zoneField.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* leave blank: owner must type a zone */ }
         panel.hidden = false;

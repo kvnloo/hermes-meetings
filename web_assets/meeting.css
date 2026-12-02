@@ -29,3 +29,4 @@ button:focus-visible, input:focus-visible { outline: 2px solid #ade6bf; outline-
 .status-done { color: #ade6bf; }
 .status-partial, .status-failed { color: #ff9f9f; }
 #approve { background: #ade6bf; color: #131614; min-width: 44px; }
+#turbo-turns { overflow-wrap: anywhere; }

@@ -28,6 +28,17 @@
     <button id="leave" type="button">Leave</button>
   </section>
   <p id="notice" role="status" aria-live="polite"></p>
+  <section id="turbo-panel" hidden aria-label="Turbo">
+    <h2 id="turbo-status">Turbo off</h2>
+    <p id="turbo-disclosure" role="status"></p>
+    <button id="turbo-consent" type="button" hidden>I agree. Enable Turbo for this room.</button>
+    <form id="turbo-form" hidden autocomplete="off">
+      <label>Address Turbo <input id="turbo-text" maxlength="400" required></label>
+      <button id="turbo-send" type="submit">Share with room and send to Turbo</button>
+    </form>
+    <p id="turbo-note" role="status"></p>
+    <ol id="turbo-turns" aria-label="Turbo turns" aria-live="polite"></ol>
+  </section>
   <div id="tracks" aria-label="Meeting media"></div>
   <ol id="chat" aria-label="Room messages" aria-live="polite"></ol>
   <section id="approvals-panel" hidden aria-label="Owner approvals">

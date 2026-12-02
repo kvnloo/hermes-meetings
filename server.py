@@ -194,11 +194,17 @@ class Meetings:
 
     # -- lifecycle -----------------------------------------------------------------------------------------------
     def start(self, mode: str = "loopback", room: str = "hermes", port: int = 7880, udp_port: int = 7882,
-              bot: bool = True, owner: str = "meeting-owner", bot_args: Optional[List[str]] = None) -> Dict[str, Any]:
+              bot: bool = True, owner: str = "meeting-owner", bot_args: Optional[List[str]] = None,
+              *, privacy: str = 'private', turbo_enabled: bool = False) -> Dict[str, Any]:
+        if privacy not in ('private', 'oss_prototyping') or (privacy == 'oss_prototyping' and (bot or mode != 'loopback')):
+            raise ValueError('Invalid room classification for this mode.')
         with _LIFECYCLE_LOCK:
             key = self.dir.resolve()
             if key in _ROOM_LOCKS and self.owns(self.state(), 'server_pid'):
-                return {"ok": True, "already_running": True, **self.public(self.state())}
+                state = self.state()
+                if state.get('privacy', 'private') != privacy:
+                    return {'ok': False, 'error': 'Room classification cannot change after creation.'}
+                return {"ok": True, "already_running": True, **self.public(state)}
             if key not in _ROOM_LOCKS:
                 self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
                 lock = os.fdopen(os.open(self.dir / 'controller.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+')
@@ -212,7 +218,7 @@ class Meetings:
                     raise
                 _ROOM_LOCKS[key] = lock
             try:
-                result = self._start(mode, room, port, udp_port, bot, owner, bot_args)
+                result = self._start(mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled)
                 if not result.get('ok'):
                     _ROOM_LOCKS.pop(key).close()
                 return result
@@ -221,7 +227,7 @@ class Meetings:
                 _ROOM_LOCKS.pop(key).close()
                 raise
 
-    def _start(self, mode, room, port, udp_port, bot, owner, bot_args):
+    def _start(self, mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled):
         state = self.state()
         if mode not in ("loopback", "tailnet"):
             raise ValueError("mode must be loopback or tailnet")
@@ -268,6 +274,10 @@ class Meetings:
         state = {"mode": mode, "room": room, "url": url, "ip": ip, "port": port, "udp_port": udp_port,
                  "owner": owner, "server_pid": server.pid, "started": time.time(), "bot_pid": None}
         state["controller"] = _CONTROLLER
+        if privacy == 'oss_prototyping':
+            state['privacy'] = privacy
+            if turbo_enabled is True:
+                state['turbo_epoch'] = secrets.token_hex(16)
         _CHILDREN[server.pid] = server
         try:
             if bot:
@@ -307,6 +317,8 @@ class Meetings:
         state = self.state()
         if not state or not self.owns(state, "server_pid"):
             return {"ok": False, "error": "no meeting running; call meetings_start first"}
+        if state.get('turbo_epoch') and role != 'owner':
+            return {'ok': False, 'error': 'Turbo rooms require browser invites with disclosure.'}
         if role not in ("owner", "full", "view"):
             return {"ok": False, "error": "role must be owner, full or view"}
         if not 1 <= ttl_minutes <= 360:
@@ -401,6 +413,8 @@ class Meetings:
         state = self.state()
         if state.get("server_pid") and state.get("controller") != _CONTROLLER:
             return {"ok": False, "error": "Meeting was started by a different controller; no recorded PID was signaled."}
+        if state.pop('turbo_epoch', None):
+            self._save(state)
         stopped = self.stop_children(state)
         if state:
             state.update(server_pid=None, bot_pid=None, stopped=time.time())
@@ -415,4 +429,7 @@ class Meetings:
 
     @staticmethod
     def public(state: Dict[str, Any]) -> Dict[str, Any]:
-        return {k: state.get(k) for k in ("mode", "room", "url", "owner", "server_pid", "bot_pid")}
+        result = {k: state.get(k) for k in ("mode", "room", "url", "owner", "server_pid", "bot_pid")}
+        if state.get('privacy') == 'oss_prototyping':
+            result['privacy'] = 'oss_prototyping'
+        return result

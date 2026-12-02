@@ -15,6 +15,7 @@ config_schema:
   meetings_bot_python: {type: str, default: "", description: Absolute Python executable in the optional media environment.}
   meetings_meet_url: {type: str, default: "http://127.0.0.1:3000/custom", description: Trusted local LiveKit Meet client URL.}
   meetings_web_origin: {type: str, default: "", description: Private Tailscale HTTPS or loopback HTTP browser origin.}
+  meetings_turbo_enabled: {type: bool, default: false, description: Admit explicit OSS loopback rooms to opt into the credential-free Turbo fixture candidate.}
   meetings_voice_url: {type: str, default: "", description: Optional loopback HTTP voice adapter origin.}
   meetings_guest_asr_url: {type: str, default: "", description: Optional loopback HTTP transcription service origin.}
   meetings_guest_provider_url: {type: str, default: "", description: Dedicated credentialless loopback /v1 inference endpoint.}
