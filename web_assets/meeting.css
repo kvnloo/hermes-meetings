@@ -16,7 +16,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid #ade6bf; outline-
 #notice { color: #ffd79e; }
 #tracks { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); }
 #tracks figure { margin: 0; padding: .6rem; border: 1px solid #536257; border-radius: .6rem; overflow: hidden; }
-#tracks figcaption { padding: .3rem .2rem 0; overflow-wrap: anywhere; }
+#tracks figcaption { padding: .3rem .2rem 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.depth-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #050705; }
+.depth-stage video, .depth-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.depth-stage video { opacity: 0; }
+.depth-toggle { min-height: 32px; padding: .1rem .6rem; }
+.depth-size { width: 5.5rem; min-height: 32px; }
 #tracks video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #050705; }
 #notes-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #approvals-panel { margin-top: 1.5rem; padding: 1rem; border: 1px solid #536257; border-radius: .6rem; }

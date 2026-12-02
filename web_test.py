@@ -222,6 +222,77 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             await start_loopback(create_app(state=STATE, keys=KEYS, origin=ORIGIN))
 
 
+@unittest.skipUnless(importlib.util.find_spec('aiohttp'), 'run HTTP tests with meetings/requirements.txt')
+class DepthAssetTests(unittest.IsolatedAsyncioTestCase):
+    """The opt-in 3D view: same-origin code always, pinned models only after a verified fetch."""
+    ORIGIN = 'http://127.0.0.1:9555'
+
+    async def asyncSetUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.files = {'model.onnx': ('https://pinned.example/model.onnx', hashlib.sha256(b'weights').hexdigest(),
+                                     'application/octet-stream'),
+                      'runtime.wasm': ('https://pinned.example/runtime.wasm', hashlib.sha256(b'\0asm').hexdigest(),
+                                       'application/wasm')}
+        self.headers = {'Host': '127.0.0.1:9555'}
+
+    async def client(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from . import depth_assets
+        with patch.object(depth_assets, 'FILES', self.files), patch.object(depth_assets, 'VENDOR', self.dir):
+            client = TestClient(TestServer(create_app(state=STATE, keys=KEYS, origin=self.ORIGIN, loopback=True)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def test_csp_allows_only_same_origin_wasm_and_workers_and_isolates_the_page(self):
+        response = await (await self.client()).get('/', headers=self.headers)
+        csp = response.headers['Content-Security-Policy']
+        self.assertIn("script-src 'self' 'wasm-unsafe-eval';", csp)
+        self.assertIn("worker-src 'self' blob:;", csp)
+        self.assertNotIn('unsafe-inline', csp)
+        self.assertNotIn("'unsafe-eval'", csp.replace("'wasm-unsafe-eval'", ''))
+        self.assertEqual(response.headers['Cross-Origin-Opener-Policy'], 'same-origin')
+        self.assertEqual(response.headers['Cross-Origin-Embedder-Policy'], 'require-corp')
+
+    async def test_depth_code_is_served_but_no_models_or_manifest_until_fetched(self):
+        client = await self.client()
+        for name in ('depth.mjs', 'rgbd.mjs', 'view-math.mjs', 'sender.mjs', 'viewer.mjs', 'depth-worker.mjs'):
+            response = await client.get('/depth/' + name, headers=self.headers)
+            self.assertEqual((name, response.status, response.content_type), (name, 200, 'text/javascript'))
+        self.assertEqual((await client.get('/depth/manifest.json', headers=self.headers)).status, 404)
+        from . import depth_assets
+        self.assertEqual((await client.get(f'/depth/vendor/{depth_assets.VERSION}/model.onnx', headers=self.headers)).status, 404)
+
+    async def test_verified_models_are_served_immutable_at_their_pin_version_only(self):
+        from . import depth_assets
+        payload = {'https://pinned.example/model.onnx': b'weights', 'https://pinned.example/runtime.wasm': b'\0asm'}
+        opener = lambda url, timeout: __import__('io').BytesIO(payload[url])
+        self.assertEqual(set(depth_assets.fetch(self.dir, self.files, opener=opener)), set(self.files))
+        client = await self.client()
+        manifest = await (await client.get('/depth/manifest.json', headers=self.headers)).json()
+        self.assertEqual(manifest, {'base': f'/depth/vendor/{depth_assets.VERSION}/'})
+        response = await client.get(manifest['base'] + 'runtime.wasm', headers=self.headers)
+        self.assertEqual((response.status, response.content_type, await response.read()), (200, 'application/wasm', b'\0asm'))
+        self.assertEqual(response.headers['Cache-Control'], 'public, max-age=31536000, immutable')
+        for path in ('/depth/vendor/000000000000/runtime.wasm', manifest['base'] + 'other.wasm',
+                     manifest['base'] + '..%2Fdepth.mjs'):
+            response = await client.get(path, headers=self.headers)
+            self.assertEqual(response.status, 404, path)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        (self.dir / 'model.onnx').write_bytes(b'tampered')
+        client = await self.client()
+        self.assertEqual((await client.get('/depth/manifest.json', headers=self.headers)).status, 404)
+
+    async def test_fetch_keeps_nothing_that_does_not_match_its_pin(self):
+        from . import depth_assets
+        opener = lambda url, timeout: __import__('io').BytesIO(b'not the pinned bytes')
+        with self.assertRaisesRegex(ValueError, 'pinned SHA-256'):
+            depth_assets.fetch(self.dir, self.files, opener=opener)
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+
 class OwnerEntryTests(unittest.TestCase):
     """The private owner entry is typed into a fresh browser, never delivered as a link."""
     LOOPBACK = {**STATE, 'mode': 'loopback', 'ip': '127.0.0.1', 'url': 'ws://127.0.0.1:7880', 'server_pid': 1}

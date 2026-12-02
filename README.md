@@ -17,6 +17,16 @@ The bot can send short in-memory audio clips to an operator-run loopback STT ser
 
 For optional owner voice set `meetings_voice_url` to a trusted loopback adapter and configure `MEETINGS_VOICE_TOKEN` as a Hermes secret. Only the signed owner microphone is bridged to the adapter. An independently run adapter may send the owner's voice/context to its configured provider. Leave this setting empty for local-only operation. LiveKit Cloud is an integration surface for an embedding caller supplying keys through Hermes secret scope; it is not enabled by the tools or standalone browser CLI. If enabled by an embedding application, participant media goes to the caller's LiveKit Cloud project.
 
+## 3D view: depth presence (optional, experimental, off by default)
+
+Head-tracked "window" video. A sender can publish a second track that packs their color video and a depth map side by side (`rgbd:sbs-rgb-y8:v1`). A viewer who turns on **3D** on that person's tile sees them drawn as a 3D surface behind the screen. The viewer's own webcam tracks their eyes, so moving your head shows parallax. Flat screens give motion parallax only, not stereo. Head pose and webcam frames stay in the viewer's browser.
+
+- **Enable once:** `python -m hermes_meetings.depth_assets fetch` downloads the pinned browser models (MediaPipe face landmarker and selfie segmenter, ONNX Runtime Web, Depth Anything V2 Small; about 125 MB, Apache-2.0/MIT) into `web_assets/depth/vendor/` and keeps only files that match their SHA-256. The browser service offers 3D only when every file verifies. All code and models are served same-origin. The page CSP adds `'wasm-unsafe-eval'` and same-origin workers, and the page is cross-origin isolated for multi-threaded WASM.
+- **Send:** "Send 3D" turns on your camera and the depth model (WebGPU when available, else multi-threaded WASM). **View:** "3D" appears on a remote tile only when depth exists for that person. It needs WebGL2 and your webcam. Set your screen width (cm) in the tile for true scale.
+- **Extra phones (T2):** `meetings_invite` with `role: capture` (optionally `capture_of: <identity>`, default the owner) mints a camera-only device link. The device can publish only a camera, subscribes to nothing, and is hidden from the grid. `python -m hermes_meetings.depth_bot --state-dir <dir>` (needs `pip install onnxruntime` in the media environment) turns the first such phone's view into depth for its person, so devices that cannot run the model still give 3D.
+- **Several phones, fused:** add `--baseline-cm <distance between the phones> --hfov <their field of view>` (and `pip install opencv-python-headless`). Show the calibration board (`python -m hermes_meetings.depth_fusion board board.png`, on a screen or printed) to the phones once, held where you sit. The bot then locates each extra phone, and every few seconds measures your real distance and amount of relief from all views. It encodes your depth with that measured relief instead of the single-view guess. On real multi-camera footage this cut face-relief error from 1.77 to 1.29 cm (median of 20 frames, CMU Panoptic; `tests/depth_fusion_eval.py`). The rgbd track stays one view's depth, so surfaces only the side phones see are not added.
+- **Proof:** `tests/browser/depth_proof.py` runs two (or, with `DEPTH_PROOF_SOURCE=phone`, three) headless Chrome sessions with recorded cameras in a loopback room. It writes latency, fps, eye-trace and parallax measurements, a clip and screenshots.
+
 ## What runs and what it stores
 
 - Room tools run `livekit-server`, `lsof` and, for tailnet mode only, `tailscale ip -4`. The server starts a TCP signaling listener (7880) and UDP RTC listener (7882), restricted to loopback or one tailnet IPv4. A separately started browser process binds its configured private IP and port. The optional media bot connects to LiveKit and the explicitly configured loopback services. No service is installed at login; `meetings_leave` stops the LiveKit server and media bot it owns.
@@ -25,7 +35,7 @@ For optional owner voice set `meetings_voice_url` to a trusted loopback adapter 
 
 ## Tests and license
 
-`python -B run_tests.py` and `node --test web_codec_test.mjs web_approvals_test.mjs`. GPL-3.0-only except the separately licensed LiveKit browser SDK. Extracted from the Meetings work in z0live, not a replacement for the z0live plugin.
+`python -B run_tests.py` and `node --test web_codec_test.mjs web_approvals_test.mjs web_depth_test.mjs`. GPL-3.0-only except the separately licensed LiveKit browser SDK. Extracted from the Meetings work in z0live, not a replacement for the z0live plugin.
 
 ### Loopback browser regression (local)
 

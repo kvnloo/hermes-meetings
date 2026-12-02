@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 .pytest_cache/
 .DS_Store
+# Pinned 3D-view models, fetched by `python -m hermes_meetings.depth_assets fetch`
+web_assets/depth/vendor/

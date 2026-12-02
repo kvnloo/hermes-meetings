@@ -66,16 +66,17 @@ def register(ctx):
 
     def invite(args):
         role, name, ttl = args.get('role', 'view'), args.get('name', ''), args.get('ttl_minutes', 120)
-        if role not in ('full', 'view') or type(ttl) is not int or not 1 <= ttl <= 360:
-            raise ValueError('Only full/view guest roles and integer TTL values of 1–360 minutes are allowed.')
+        capture_of = args.get('capture_of', '') if role == 'capture' else ''
+        if role not in ('full', 'view', 'capture') or type(ttl) is not int or not 1 <= ttl <= 360:
+            raise ValueError('Only full/view/capture guest roles and integer TTL values of 1–360 minutes are allowed.')
         meeting = room()
         origin = cfg('meetings_web_origin')
         if origin or meeting.state().get('mode') == 'tailnet':
             from .web import issue_invite
             if not origin:
                 raise ValueError('Set meetings_web_origin to the private Tailscale HTTPS origin first.')
-            return issue_invite(meeting, origin, name, role, ttl)
-        return meeting.invite(name, role, ttl)
+            return issue_invite(meeting, origin, name, role, ttl, capture_of)
+        return meeting.invite(name, role, ttl, capture_of)
 
     def status(_args):
         result = room().status()
@@ -109,8 +110,10 @@ def register(ctx):
         'mode': {'type': 'string', 'enum': ['loopback', 'tailnet']}, 'room': {'type': 'string'},
         'bot': {'type': 'boolean'}})
     add('meetings_invite', 'Mint a private, expiring guest link. Never post it publicly.', invite, {
-        'role': {'type': 'string', 'enum': ['full', 'view']}, 'name': {'type': 'string'},
-        'ttl_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 360}})
+        'role': {'type': 'string', 'enum': ['full', 'view', 'capture'],
+                 'description': 'capture = an extra camera (a phone at another angle) for the 3D view; camera only'},
+        'capture_of': {'type': 'string', 'description': 'capture role: whose camera it is (default: the owner)'},
+        'name': {'type': 'string'}, 'ttl_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 360}})
     add('meetings_status', 'Check the meeting server and bot, participants and listening sockets.', status)
     add('meetings_leave', 'End this controller’s room and stop its bot and LiveKit server.', leave)
     register_tools(ctx, lambda: state_dir() / 'notes')
