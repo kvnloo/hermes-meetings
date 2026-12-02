@@ -135,23 +135,45 @@ class Relief:
     via the measured baseline) and the relief measured from all views, smoothed over the last measurements."""
 
     def __init__(self, baseline_cm, hfov_deg, keep=9):
+        from .depth_calib import IntrinsicsCalibration, RigCalibration
         self.baseline, self.hfov, self.keep = baseline_cm, hfov_deg, keep
         self.poses, self.misses, self.history, self.near = {}, {}, [], None
+        self.rig = RigCalibration(baseline_cm)  # every board look is averaged, not just the last
+        self.intrinsics = {}                    # camera -> IntrinsicsCalibration (its own focal length)
+        self.hfov_of = {}                       # camera -> calibrated field of view, else --hfov
+        self._new_intrinsics = IntrinsicsCalibration
 
     def measure(self, main_rgb, others, model):
         """main_rgb: newest main frame; others: {device: newest rgb}. Returns ((distance, k) or None, why)."""
-        from .depth_fusion import Camera, board_pose, fuse, rig_pose
-        K_main = intrinsics(main_rgb.shape[1], main_rgb.shape[0], self.hfov)
-        K_of = {d: intrinsics(rgb.shape[1], rgb.shape[0], self.hfov) for d, rgb in others.items()}
-        if board_pose(main_rgb, K_main) is not None or any(board_pose(rgb, K_of[d]) is not None for d, rgb in others.items()):
+        from .depth_fusion import Camera, board_pose, fuse
+        cams = {'main': main_rgb, **others}
+        K_of = {c: intrinsics(rgb.shape[1], rgb.shape[0], self.hfov_of.get(c, self.hfov)) for c, rgb in cams.items()}
+        K_main = K_of['main']
+        if any(board_pose(rgb, K_of[c]) is not None for c, rgb in cams.items()):
             # The board is up somewhere: calibrate the cameras that see it with the main one; don't measure it.
+            moved = False
+            for c, rgb in cams.items():  # each camera's own focal length, once it has seen the board tilted enough
+                cal = self.intrinsics.setdefault(c, self._new_intrinsics())
+                if cal.add(rgb, self.hfov_of.get(c, self.hfov)):
+                    got = cal.solve(self.hfov_of.get(c, self.hfov))
+                    if got and abs(got[0] - self.hfov_of.get(c, self.hfov)) > 0.5:
+                        self.hfov_of[c] = got[0]
+                        moved = True
+                        log('capture.hfov', camera=c, hfov_deg=round(got[0], 1), rms_px=round(got[1], 2),
+                            views=len(cal.views))
+            if moved:  # earlier looks were posed with another focal length
+                for device in others:
+                    self.rig.forget(device)
+                K_of = {c: intrinsics(rgb.shape[1], rgb.shape[0], self.hfov_of.get(c, self.hfov))
+                        for c, rgb in cams.items()}
+                K_main = K_of['main']
             for device, rgb in others.items():
-                got = rig_pose(main_rgb, K_main, rgb, K_of[device], self.baseline)
-                if got is not None:
-                    (self.poses[device], self.near) = got
-                    log('capture.pose', device=device, baseline_cm=round(float(np.linalg.norm(got[0].t)), 1),
-                        angle_deg=round(float(np.degrees(np.arccos(np.clip((np.trace(got[0].R) - 1) / 2, -1, 1)))), 2),
-                        board_cm=round(got[1], 1))
+                if self.rig.add(device, main_rgb, K_main, rgb, K_of[device]):
+                    cam, self.near, info = self.rig.camera(device, K_of[device])
+                    self.poses[device] = cam
+                    log('capture.pose', device=device, baseline_cm=round(float(np.linalg.norm(cam.t)), 1),
+                        angle_deg=round(float(np.degrees(np.arccos(np.clip((np.trace(cam.R) - 1) / 2, -1, 1)))), 2),
+                        board_cm=round(self.near, 1), **info)
             return None, 'board in view'
         views = [(device, rgb, self.poses[device]) for device, rgb in others.items() if device in self.poses]
         if not views:
@@ -167,6 +189,7 @@ class Relief:
             self.misses[device] = 0 if fused else self.misses.get(device, 0) + 1
             if self.misses[device] >= 3:
                 self.poses.pop(device, None)
+                self.rig.forget(device)  # its old looks describe where the phone used to be
                 self.misses[device] = 0
         if fused is None:
             return None, 'views disagree'
