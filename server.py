@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROLES = ("owner", "full", "view", "bot")
+VIDEO_CODECS = ("auto", "vp8")
 MEET_CLIENT = "http://127.0.0.1:3000/custom"  # trusted, self-hosted livekit-examples/meet
 TAILNET = ipaddress.ip_network((0x64400000, 10))
 _CHILDREN: dict[int, subprocess.Popen] = {}
@@ -195,7 +196,9 @@ class Meetings:
     # -- lifecycle -----------------------------------------------------------------------------------------------
     def start(self, mode: str = "loopback", room: str = "hermes", port: int = 7880, udp_port: int = 7882,
               bot: bool = True, owner: str = "meeting-owner", bot_args: Optional[List[str]] = None,
-              *, privacy: str = 'private', turbo_enabled: bool = False) -> Dict[str, Any]:
+              *, privacy: str = 'private', turbo_enabled: bool = False, video_codec: str = "auto") -> Dict[str, Any]:
+        if video_codec not in VIDEO_CODECS:
+            raise ValueError(f"video_codec must be one of {', '.join(VIDEO_CODECS)}.")
         if privacy not in ('private', 'oss_prototyping') or (privacy == 'oss_prototyping' and (bot or mode != 'loopback')):
             raise ValueError('Invalid room classification for this mode.')
         with _LIFECYCLE_LOCK:
@@ -218,7 +221,7 @@ class Meetings:
                     raise
                 _ROOM_LOCKS[key] = lock
             try:
-                result = self._start(mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled)
+                result = self._start(mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled, video_codec)
                 if not result.get('ok'):
                     _ROOM_LOCKS.pop(key).close()
                 return result
@@ -227,7 +230,7 @@ class Meetings:
                 _ROOM_LOCKS.pop(key).close()
                 raise
 
-    def _start(self, mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled):
+    def _start(self, mode, room, port, udp_port, bot, owner, bot_args, privacy, turbo_enabled, video_codec):
         state = self.state()
         if mode not in ("loopback", "tailnet"):
             raise ValueError("mode must be loopback or tailnet")
@@ -272,7 +275,8 @@ class Meetings:
             stop_process(server)
             raise
         state = {"mode": mode, "room": room, "url": url, "ip": ip, "port": port, "udp_port": udp_port,
-                 "owner": owner, "server_pid": server.pid, "started": time.time(), "bot_pid": None}
+                 "owner": owner, "server_pid": server.pid, "started": time.time(), "bot_pid": None,
+                 "video_codec": video_codec}
         state["controller"] = _CONTROLLER
         if privacy == 'oss_prototyping':
             state['privacy'] = privacy

@@ -40,6 +40,11 @@ class PluginTest(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertIn('meetings_bot_python', result['error'])
 
+    def test_start_rejects_unknown_video_codec(self):
+        result = Context(True).call('meetings_start', {'video_codec': 'h264'})
+        self.assertFalse(result['ok'])
+        self.assertIn('video_codec', result['error'])
+
     def test_tailnet_mode_refuses_non_cgnat_ip(self):
         with self.assertRaises(ValueError):
             config_yaml('tailnet', ip='192.0.2.1')

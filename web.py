@@ -332,6 +332,7 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
         result = {'room': state['room'], 'identity': claims['sub'], 'role': role,
                                   'canPublish': role != 'view' and claims['video'].get('canPublish') is True,
                                   'notes': notes is not None and role == 'owner'}
+        result['videoCodec'] = state.get('video_codec', 'auto')
         if journal is not None and role == 'owner':
             result['approvals'] = True
         if cloud:
