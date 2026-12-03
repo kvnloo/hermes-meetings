@@ -74,6 +74,10 @@ def register(ctx):
                 if not (asr and guest_model and guest_url.endswith('/v1')):
                     raise ValueError('Guest chat requires a loopback ASR origin, a loopback /v1 URL and a model.')
                 extra += ['--guest-provider-url', local_origin(guest_url[:-3]) + '/v1', '--guest-model', guest_model]
+            if cfg('meetings_paired_z0live_context', False) is True and voice:
+                if not asr:
+                    raise ValueError('meetings_paired_z0live_context requires meetings_guest_asr_url for local guest transcription.')
+                extra += ['--paired-z0live-context']
         return room(bearer).start(mode=mode, room=name, bot=bot, bot_args=extra, privacy=privacy,
                                   turbo_enabled=turbo_enabled, video_codec=video_codec)
 
