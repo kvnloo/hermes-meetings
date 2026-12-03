@@ -20,7 +20,7 @@ def local_origin(value):
 
 
 def register(ctx):
-    def cfg(name, default=''):
+    def cfg(name, default: str | bool = ''):
         return ctx.get_config(name, default)
 
     def enabled():
@@ -41,6 +41,15 @@ def register(ctx):
         name = args.get('room', 'hermes')
         if not isinstance(name, str) or not name or len(name) > 128 or not name.isprintable():
             raise ValueError('room must be a printable name of 1 to 128 characters.')
+        privacy = args.get('privacy', 'private')
+        if privacy not in ('private', 'oss_prototyping'):
+            raise ValueError('Choose private or oss_prototyping at room creation.')
+        if privacy == 'oss_prototyping' and (mode != 'loopback' or bot):
+            raise ValueError('OSS prototyping requires loopback and the media bot off.')
+        turbo_enabled = cfg('meetings_turbo_enabled', False) is True
+        if privacy == 'oss_prototyping' and turbo_enabled:
+            from .web import _loopback_origin
+            _loopback_origin(cfg('meetings_web_origin'))
         bearer, extra = '', []
         if bot:
             python = Path(cfg('meetings_bot_python'))
@@ -62,7 +71,8 @@ def register(ctx):
                 if not (asr and guest_model and guest_url.endswith('/v1')):
                     raise ValueError('Guest chat requires a loopback ASR origin, a loopback /v1 URL and a model.')
                 extra += ['--guest-provider-url', local_origin(guest_url[:-3]) + '/v1', '--guest-model', guest_model]
-        return room(bearer).start(mode=mode, room=name, bot=bot, bot_args=extra)
+        return room(bearer).start(mode=mode, room=name, bot=bot, bot_args=extra, privacy=privacy,
+                                  turbo_enabled=turbo_enabled)
 
     def invite(args):
         role, name, ttl = args.get('role', 'view'), args.get('name', ''), args.get('ttl_minutes', 120)
@@ -105,9 +115,9 @@ def register(ctx):
             'type': 'object', 'properties': properties or {}, 'additionalProperties': False}}
         ctx.register_tool(name=name, toolset='meetings', schema=schema, handler=handle, check_fn=enabled)
 
-    add('meetings_start', 'Start a private LiveKit room. The optional media bot is off by default.', start, {
+    add('meetings_start', 'Start a LiveKit room (private by default). Select OSS prototyping only on explicit owner request. The optional media bot is off by default.', start, {
         'mode': {'type': 'string', 'enum': ['loopback', 'tailnet']}, 'room': {'type': 'string'},
-        'bot': {'type': 'boolean'}})
+        'bot': {'type': 'boolean'}, 'privacy': {'type': 'string', 'enum': ['private', 'oss_prototyping']}})
     add('meetings_invite', 'Mint a private, expiring guest link. Never post it publicly.', invite, {
         'role': {'type': 'string', 'enum': ['full', 'view']}, 'name': {'type': 'string'},
         'ttl_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 360}})

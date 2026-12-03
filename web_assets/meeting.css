@@ -29,3 +29,6 @@ button:focus-visible, input:focus-visible { outline: 2px solid #ade6bf; outline-
 .status-done { color: #ade6bf; }
 .status-partial, .status-failed { color: #ff9f9f; }
 #approve { background: #ade6bf; color: #131614; min-width: 44px; }
+#turbo-turns { overflow-wrap: anywhere; }
+#turbo-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 6px; font-weight: 600; background: #3a2a10; color: #ffd98a; border: 1px solid #ffd98a; }
+#turbo-banner.on { background: #4a1818; color: #ffb3b3; border-color: #ff9f9f; }

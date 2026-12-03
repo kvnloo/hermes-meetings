@@ -180,7 +180,8 @@ def _loopback_key():
 
 
 def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = None, notes_store=None,
-               current_meeting=None, destinations=None, public_guest=False, loopback=False):
+               current_meeting=None, destinations=None, public_guest=False, loopback=False,
+               turbo_product=None, live_turbo_room=None):
     """Build one dedicated aiohttp app. Optional notes(claims) returns owner-only JSON."""
     import aiohttp
     from aiohttp import web
@@ -189,6 +190,11 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     from .notes.approvals import ApprovalConflict, Journal
 
     state, keys = dict(state), dict(keys)
+    from .turbo import Product, RoomTurbo, room_epoch, shared_text
+    epoch = room_epoch(state) if loopback and not public_guest else None
+    if turbo_product is not None and type(turbo_product) is not Product:
+        raise ValueError('Expected a typed Turbo fixture product.')
+    turbo = RoomTurbo(epoch, turbo_product, live_turbo_room or (lambda: False)) if epoch else None
     if public_guest and any(x is not None for x in (notes, notes_store, current_meeting, destinations)):
         raise ValueError('owner resources cannot be configured on the guest service')
     journal = Journal(notes_store) if notes_store and current_meeting and destinations else None
@@ -210,6 +216,8 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
         index = index.replace(b'TAILNET ONLY', b'GUEST INVITE', 1)
     elif loopback:
         index = index.replace(b'TAILNET ONLY', b'LOOPBACK ONLY', 1)
+        if state.get('privacy') == 'oss_prototyping':
+            index = index.replace(b'Private Meeting', b'OSS Prototyping Meeting')
     static = {
         '/': ('text/html', index),
         '/meeting.mjs': ('text/javascript', (ASSETS / 'meeting.mjs').read_bytes()),
@@ -250,12 +258,26 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
 
     async def resources_context(app: web.Application) -> AsyncIterator[None]:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8),
-                                         cookie_jar=aiohttp.DummyCookieJar(), trace_configs=[trace]) as session:
+                                         cookie_jar=aiohttp.DummyCookieJar(), trace_configs=[trace],
+                                         trust_env=False) as session:
             app[client] = session
             yield
 
     if upstream is not None:
         app.cleanup_ctx.append(resources_context)
+
+    async def turbo_worker(_app):
+        assert turbo is not None
+        watch = asyncio.create_task(turbo.watch())
+        try:
+            yield
+        finally:
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
+            await turbo.close()
+
+    if turbo is not None:
+        app.cleanup_ctx.append(turbo_worker)
 
     async def approval_worker(_app):
         assert journal is not None and current_meeting is not None
@@ -314,7 +336,52 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
             result['approvals'] = True
         if cloud:
             result['livekitUrl'] = cloud
+        if turbo is not None:
+            disclosure = turbo.state()
+            disclosure.pop('turns')
+            result['turbo'] = disclosure
         return web.json_response(result)
+
+    async def turbo_route(request):
+        assert turbo is not None
+        claims, _ = authorize(request)
+        identity = claims['sub']
+        role = claims['attributes']['hermes.role']
+        if not turbo.members.get(identity) or not turbo.live() or turbo.closed:
+            raise web.HTTPForbidden()
+        if request.method == 'GET':
+            return web.json_response(turbo.state())
+        if request.headers.get('Origin') != origin or role == 'view':
+            raise web.HTTPForbidden()
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data = await request.json()
+            if request.path.endswith('/consent'):
+                if role != 'owner':
+                    raise web.HTTPForbidden()
+                if not isinstance(data, dict) or data.get('accept') is not True or data != {'accept': True, 'epoch': epoch}:
+                    raise ValueError
+                if not turbo.available:
+                    raise web.HTTPConflict()
+                turbo.consented = True
+                return web.json_response(turbo.state())
+            if request.path.endswith('/cancel-deep'):
+                number = data.get('id') if isinstance(data, dict) else None
+                if type(number) is not int or data != {'id': number, 'epoch': epoch}:
+                    raise ValueError
+                if not turbo.cancel_deep(number, identity, role == 'owner'):
+                    raise web.HTTPNotFound()
+                return web.json_response(turbo.state())
+            if not isinstance(data, dict) or data.get('epoch') != epoch:
+                raise ValueError
+            text = shared_text({key: value for key, value in data.items() if key != 'epoch'})
+            turn = turbo.submit(request.app[client], identity, text)
+            if turn is None:
+                raise web.HTTPConflict()
+            return web.json_response(turn.public(epoch), status=202)
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest() from None
 
     async def approvals(request):
         assert journal is not None and current_meeting is not None
@@ -376,7 +443,7 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
 
     async def signal_route(request):
         assert upstream is not None
-        _, token = authorize(request, signal_token=True)
+        claims, token = authorize(request, signal_token=True)
         query = [(key, val) for key, val in request.query.items() if key != 'access_token']
         url = URL(upstream + request.path).with_query(query)
         auth = {'Authorization': 'Bearer ' + token}
@@ -401,10 +468,18 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
             raise web.HTTPBadGateway() from None
         try:
             await browser.prepare(request)
+            identity = claims['sub']
+            if turbo is not None:
+                turbo.members[identity] = turbo.members.get(identity, 0) + 1
             tasks = [asyncio.create_task(pipe(browser, sfu)), asyncio.create_task(pipe(sfu, browser))]
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             finally:
+                if turbo is not None:
+                    if turbo.members[identity] == 1:
+                        del turbo.members[identity]
+                    else:
+                        turbo.members[identity] -= 1
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
@@ -415,6 +490,10 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     for path in static:
         app.router.add_get(path, asset)
     app.router.add_get('/api/session', session_info, allow_head=False)
+    if turbo is not None:
+        app.router.add_get('/api/turbo', turbo_route, allow_head=False)
+        for path in ('/api/turbo', '/api/turbo/consent', '/api/turbo/cancel-deep'):
+            app.router.add_post(path, turbo_route)
     if journal is not None:
         app.router.add_get('/api/approvals', approvals, allow_head=False)
         app.router.add_post('/api/approvals', approvals)
@@ -513,6 +592,25 @@ async def _run(args, cloud_secrets=None):
     if not args.cloud_room and (state['mode'] == 'loopback') != args.loopback:
         raise ValueError('Browser origin must match the room mode.')
     keys = _cloud_keys(cloud_secrets) if args.cloud_room else meeting.keys()
+    from .turbo import Product, room_epoch
+    epoch = room_epoch(state)
+    product = None
+    if args.turbo_fixtures:
+        if not args.loopback or args.cloud_room or not epoch:
+            raise ValueError('Turbo fixtures require an enabled OSS loopback room.')
+        with Path(args.turbo_fixtures).open('rb') as stream:
+            product = Product.parse(json.loads(stream.read(8193)))
+
+    def live_turbo_room():
+        current = meeting.state()
+        if not epoch or room_epoch(current) != epoch or current.get('server_pid') != state.get('server_pid'):
+            return False
+        try:
+            import os
+            os.kill(current['server_pid'], 0)
+        except OSError:
+            return False
+        return True
     origin = f'http://127.0.0.1:{args.port}' if args.loopback else f'https://{args.hostname}'
     if args.public_guest:
         from aiohttp import web
@@ -573,7 +671,7 @@ async def _run(args, cloud_secrets=None):
     if runner is None:
         app = create_app(state=state, keys=keys, origin=origin, notes=current_notes if store else None,
                          notes_store=store, current_meeting=current_meeting, destinations=destinations,
-                         loopback=args.loopback)
+                         loopback=args.loopback, turbo_product=product, live_turbo_room=live_turbo_room)
         runner = (await start_loopback(app) if args.loopback
                   else await start_web(app, cert_file=args.cert_file, key_file=args.key_file))
     try:
@@ -606,6 +704,7 @@ def main(argv=None, *, cloud_secrets=None):
     parser.add_argument('--ttl-minutes', type=int, default=30)
     parser.add_argument('--notes-dir')
     parser.add_argument('--export-dir', help='Absolute directory for approved local exports (.json cards, .ics event)')
+    parser.add_argument('--turbo-fixtures', help='Loopback-only Turbo product bindings JSON (synthetic replay only)')
     args = parser.parse_args(argv)
     if not args.loopback and not args.hostname:
         parser.error('--hostname is required unless --loopback')

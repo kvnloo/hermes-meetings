@@ -44,3 +44,23 @@ hermes plugins install https://github.com/kvnloo/hermes-meetings --ref "$PIN" --
 ```
 
 Set `PIN` to the full revision under test and `HERMES_PYTHON` to the Hermes environment's Python executable. Run once per fresh profile. Exit 2 means a named regression assertion failed; setup errors are not browser results. `checks.json` and credential-free screenshots go to the chosen results directory; do not share the disposable profiles or raw room logs.
+
+## Credential-free Turbo candidate
+
+Turbo is off by default. On an isolated owner-only profile set `meetings_turbo_enabled: true` and `meetings_web_origin` to the loopback browser origin. Explicitly create a `meetings_start` room with `privacy: oss_prototyping`, `mode: loopback`, and `bot: false`. That classification cannot change in a running room. On the loopback browser gateway, the owner joins by pasting an owner token and taps the Turbo consent button. Guests receive browser invites with disclosure, including people who join later. Consent and the bounded Turbo transcript live in the gateway process and do not carry over to a restarted gateway or a new room. No guest message, room audio, or transcription can enable Turbo.
+
+For local replay only, start the browser gateway with `--loopback --turbo-fixtures /path/to/product.json`. A product has `selector` (a loopback HTTP URL), `recipe` (existing selector model ID), `decisions` (exact allowlisted decision values), `fast` (one or two bindings) and `deep` (one binding or null). Each binding contains `alias`, `url`, `provider`, `account`, `model`, `tier`, and `expires_at` (Unix seconds). All URLs must be explicit `http://127.0.0.1:PORT/...` fixture endpoints. The selector returns `X-Vsr-Selected-Model` and `X-Vsr-Selected-Decision`. A binding streams `data: {"delta":"..."}` SSE events followed by a terminal `data: {"served":{"provider":"...","account":"...","model":"...","tier":"..."}}` event. The terminal values must report what was served and exactly match the binding. Fixtures attest synthetic responses; the optional gateway below attests the model it actually observed upstream.
+
+An explicit Turbo send shares that text with the room and sends it to the configured fixtures. Only the synthetic ask and a room-local speaker/turn ordinal enter the inference payload. No owner profile, notes, audio, guest chat history or room token enters it. Do not paste secrets or private text; blocking recognizable secret formats cannot detect arbitrary sensitive prose. Private rooms continue to use the existing path. There is no paid fallback and no production selector configuration in this build.
+
+### Optional loopback gateway for free hosted lanes (`turbo_gateway.py`)
+
+The plugin never holds a provider credential and only talks to `127.0.0.1`. To reach free hosted models for OSS prototyping, run the separate gateway yourself, in front of an OpenAI-compatible router that holds the credentials:
+
+```
+python3 turbo_gateway.py --router http://ROUTER:PORT \
+  --fast vllm-sr/b/groq-gpt-oss-20b --fast-model openai/gpt-oss-20b \
+  --deep vllm-sr/b/groq-gpt-oss-20b --deep-model openai/gpt-oss-20b --port 18931
+```
+
+It forwards only the plugin's bounded two-message packet with a fixed low reasoning effort (gpt-oss reasoning tokens otherwise consume the whole budget and return no visible text), follows no redirects, stops a lane after any 402/429 and after `--max-requests` (default 300), and emits the `served` receipt only when the stream's observed model equals the expected one. Its `/selector` is a static pick of the admitted lane; a typed ideation recipe on the router is a later step and is not required here. The room shows **Turbo on** and the disclosure to every participant, including late joiners. Verify end to end with `python3 turbo_live_loopback.py ROUTER_URL out.json fixture.json` (synthetic text only).
