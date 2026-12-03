@@ -4,6 +4,14 @@ export function publishDefaults(supportsAV1) {
   } : { videoCodec: 'vp8', simulcast: true, red: true };
 }
 
+// The SDK merges publishDefaults with its own defaults when the Room is built, so a per-room
+// preference is applied to the live options: only VP8 changes anything, and 'auto' is a no-op.
+export function applyVideoPreference(room, supportsAV1, preference) {
+  if (preference !== 'vp8' || !supportsAV1) return;
+  const { scalabilityMode, backupCodec, ...rest } = room.options.publishDefaults;
+  room.options.publishDefaults = { ...rest, videoCodec: 'vp8' };
+}
+
 export function offsetMinutes(zone, utcMs) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -433,6 +441,7 @@ function run() {
       if (active !== session) return;
       if (!result.ok) throw new Error('Invalid or expired meeting token.');
       session.info = await result.json();
+      applyVideoPreference(room, supportsAV1?.(), session.info.videoCodec);
       if (active !== session) return;
       if (invite && session.info.role === 'owner') throw new Error('Owner access is not accepted from a link. Paste your owner token instead.');
       if (session.info.turbo) showTurbo(session, session.info.turbo);

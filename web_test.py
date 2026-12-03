@@ -151,7 +151,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             headers = {**self.headers_for(token('view', identity='guest-view')), 'X-Hermes-Role': 'owner'}
             response = await self.client.get('/api/session?role=owner', headers=headers)
             self.assertEqual(await response.json(), {'identity': 'guest-view', 'role': 'view', 'room': STATE['room'],
-                                                     'canPublish': False, 'notes': False})
+                                                     'canPublish': False, 'notes': False, 'videoCodec': 'auto'})
             response = await self.client.get('/api/notes', headers=headers)
             self.assertEqual(response.status, 403)
             self.assertEqual(self.notes_reads, [])

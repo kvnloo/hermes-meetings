@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .notes.tools import register_tools
-from .server import Meetings
+from .server import VIDEO_CODECS, Meetings
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ def register(ctx):
         mode, bot = args.get('mode', 'loopback'), args.get('bot', False)
         if bot is not True and bot is not False:
             raise ValueError('bot must be a boolean.')
+        video_codec = args.get('video_codec', 'auto')
+        if video_codec not in VIDEO_CODECS:
+            raise ValueError(f"video_codec must be one of {', '.join(VIDEO_CODECS)}.")
         name = args.get('room', 'hermes')
         if not isinstance(name, str) or not name or len(name) > 128 or not name.isprintable():
             raise ValueError('room must be a printable name of 1 to 128 characters.')
@@ -72,7 +75,7 @@ def register(ctx):
                     raise ValueError('Guest chat requires a loopback ASR origin, a loopback /v1 URL and a model.')
                 extra += ['--guest-provider-url', local_origin(guest_url[:-3]) + '/v1', '--guest-model', guest_model]
         return room(bearer).start(mode=mode, room=name, bot=bot, bot_args=extra, privacy=privacy,
-                                  turbo_enabled=turbo_enabled)
+                                  turbo_enabled=turbo_enabled, video_codec=video_codec)
 
     def invite(args):
         role, name, ttl = args.get('role', 'view'), args.get('name', ''), args.get('ttl_minutes', 120)
@@ -117,7 +120,9 @@ def register(ctx):
 
     add('meetings_start', 'Start a LiveKit room (private by default). Select OSS prototyping only on explicit owner request. The optional media bot is off by default.', start, {
         'mode': {'type': 'string', 'enum': ['loopback', 'tailnet']}, 'room': {'type': 'string'},
-        'bot': {'type': 'boolean'}, 'privacy': {'type': 'string', 'enum': ['private', 'oss_prototyping']}})
+        'bot': {'type': 'boolean'}, 'privacy': {'type': 'string', 'enum': ['private', 'oss_prototyping']},
+        'video_codec': {'type': 'string', 'enum': list(VIDEO_CODECS),
+                        'description': 'Video codec for this room. auto uses AV1 when the browser supports it; applies when the room starts.'}})
     add('meetings_invite', 'Mint a private, expiring guest link. Never post it publicly.', invite, {
         'role': {'type': 'string', 'enum': ['full', 'view']}, 'name': {'type': 'string'},
         'ttl_minutes': {'type': 'integer', 'minimum': 1, 'maximum': 360}})
