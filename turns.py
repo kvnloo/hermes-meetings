@@ -75,11 +75,13 @@ class Early:
 
 class Turns:
     def __init__(self, recognize, note, owner_voice, announce, counts, *, journal=None, meeting_id=None,
-                 owner_ident=None, clock=time.time, fresh=APPROVE_FRESH_S, owner_stream=None, timing=None):
+                 owner_ident=None, clock=time.time, fresh=APPROVE_FRESH_S, owner_stream=None, timing=None,
+                 guest_context=None):
         self.recognize, self.note, self.owner_voice, self.announce = recognize, note, owner_voice, announce
         # owner_stream(ident, sid, pcm) -> bool queues audio on the voice leg without waiting for it to play.
         # Without it every owner utterance is held to its end (the pre-M5 behaviour).
         self.owner_stream, self.timing = owner_stream, timing or (lambda **kw: None)
+        self.guest_context = guest_context
         self.counts = counts
         self.journal, self.meeting_id, self.owner_ident = journal, meeting_id, owner_ident
         self.clock, self.fresh = clock, fresh
@@ -191,15 +193,32 @@ class Turns:
                     approve = True  # consumed below, outside the ASR lock, never forwarded
                 command = mode_command(text)
                 if command:
-                    if command == 'paired' and not self.guest:
+                    if command == 'paired' and not (self.guest or self.guest_context):
                         self.announce('Paired mode unavailable: no isolated guest host.')
                         return
                     self.set_mode(command)
-                    self.announce('Paired brainstorming mode.' if command == 'paired' else 'Owner-only mode.')
+                    if command == 'paired':
+                        if self.guest and self.guest_context:
+                            self.announce('Paired brainstorming mode (guest lane + read-only z0live context; '
+                                          'guests cannot approve or run owner actions).')
+                        elif self.guest_context:
+                            self.announce('Paired brainstorming mode: z0live receives read-only guest context '
+                                          '(guests cannot approve or run owner actions).')
+                        else:
+                            self.announce('Paired brainstorming mode.')
+                    else:
+                        self.announce('Owner-only mode.')
                     return
-            elif (self.allowed(epoch) and (not self.guest_task or self.guest_task.done())
-                  and addressed(text)):
-                self.guest_task = asyncio.create_task(self.reply(text, epoch))
+            else:
+                if self.paired_context_allowed(epoch) and self.guest_context and not approve_command(text):
+                    try:
+                        if self.guest_context(ident, text):
+                            self.counts['guest_context_sent'] += 1
+                    except Exception:
+                        self.counts['guest_context_errors'] += 1
+                if (self.allowed(epoch) and (not self.guest_task or self.guest_task.done())
+                        and addressed(text)):
+                    self.guest_task = asyncio.create_task(self.reply(text, epoch))
         if early is not None and early.task is not None:
             await asyncio.wait({early.task})
             if early.live:  # already heard by the voice leg: never send it twice, never also act on it
@@ -254,6 +273,9 @@ class Turns:
 
     def allowed(self, epoch):
         return bool(self.mode == 'paired' and epoch == self.epoch and self.owner_tracks and self.guest)
+
+    def paired_context_allowed(self, epoch):
+        return bool(self.mode == 'paired' and epoch == self.epoch and self.owner_tracks and self.guest_context)
 
     async def reply(self, text, epoch):
         guest = self.guest

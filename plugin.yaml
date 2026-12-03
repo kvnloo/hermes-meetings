@@ -20,3 +20,4 @@ config_schema:
   meetings_guest_asr_url: {type: str, default: "", description: Optional loopback HTTP transcription service origin.}
   meetings_guest_provider_url: {type: str, default: "", description: Dedicated credentialless loopback /v1 inference endpoint.}
   meetings_guest_model: {type: str, default: "", description: Exact local guest inference model ID.}
+  meetings_paired_z0live_context: {type: bool, default: false, description: Opt-in: while in paired brainstorming mode, forward scrubbed read-only guest transcripts into z0live commentary context (guests cannot run approvals or owner actions).}
