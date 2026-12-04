@@ -1,0 +1,30 @@
+name: hermes-room
+version: "0.1.0"
+manifest_version: 2
+kind: standalone
+description: "Local bridge between a multiplayer Room page and your own Hermes: loopback WebSocket, owner consent, untrusted-data envelope."
+requires_hermes: ">=0.23.5"
+license: GPL-3.0-only
+author: Kevin Rajan (kvnloo)
+homepage: https://github.com/kvnloo/hermes-meetings
+provides_tools:
+  - room_context
+  - room_propose_card
+  - room_propose_patch
+  - room_status
+  - room_echo
+  - room_request_run
+  - room_publish_artifact
+provides_hooks:
+  - pre_tool_call
+  - post_approval_response
+python_dependencies:
+  - "websockets>=13,<16"
+  - "jsonschema>=4.10,<5"
+config_schema:
+  owner_only: {type: bool, default: false, description: "Required: enable only on an authenticated owner-only Hermes profile."}
+  room_origins: {type: list, default: [], description: "Exact web origins of Room pages allowed to connect, e.g. https://room.example.com. Empty allows none."}
+  room_guard: {type: str, default: "approve", description: "After a session reads room data, tools that run code or change things: approve (ask you), block, or off."}
+  room_guard_tools: {type: list, default: [], description: "Extra tool names the room guard also covers."}
+  room_artifact_roots: {type: list, default: [], description: "Extra absolute directories artifacts may be read from (besides the session directory and the plugin outbox)."}
+  room_machine_name: {type: str, default: "", description: "Machine label shown on artifacts (default: OS and architecture, not the hostname)."}
