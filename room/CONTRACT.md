@@ -5,7 +5,9 @@ agent. Agents run code on their owner's machine and surface only artifacts.
 Every lane (canvas, sync, bridge plugin, Meet shell) builds against this file.
 Change it only in its own PR, and bump `CONTRACT_VERSION`.
 
-`CONTRACT_VERSION = 0`
+`CONTRACT_VERSION = 1`
+
+v1 (from L4 findings): one agent session per owner per room across several page connections (`hello.role`); invite secret may pass through a host shell's own activity state (Meet), disclosed in the UI.
 
 ## 1. Layout in this repo
 
@@ -84,7 +86,7 @@ over the data channel, max 25 MiB; larger files must be a `link`.
 
 ## 4. Transport and identity (lane L2)
 
-- Invite link: `https://<room-origin>/r#<secret>`; `secret` = 32 random bytes, base64url. Never sent to any server.
+- Invite link: `https://<room-origin>/r#<secret>`; `secret` = 32 random bytes, base64url. Never sent to any server we run. Exception: a host shell may carry it in its own activity state (Meet starting state goes through Google); the shell must say so in its UI.
 - `roomId = base64url(HKDF-SHA256(secret, info="hermes-room/id"))[:22]`; Trystero `appId="hermes-room"`, `password = HKDF(secret, "hermes-room/pw")`.
 - Each person has an Ed25519 keypair (IndexedDB). `peerId = base64url(pubkey)[:16]`. Agents get a sub-identity signed by their owner: `{agentPub, ownerPub, sig}`.
 - TURN: `GET <turn-worker>/turn?room=<roomId>` returns ICE servers (Cloudflare Realtime TURN, short-lived creds). Direct first, relay fallback.
@@ -99,12 +101,14 @@ The `hermes-room` Hermes plugin listens on `ws://127.0.0.1:8797/bridge` only.
   against `room_origins` config, then asks its owner for consent (Hermes
   approval path; one approval per room). On approve it returns a per-tab token.
 - Only the tab's **own** owner's Hermes connects. Peers' agents are reached only through the room doc.
+- One owner may have several page connections to the same room (in Meet: the side-panel **dock** and the main-stage **room** page). `hello.role` is `"room"|"dock"|"headless"`. The bridge binds all connections with the same `roomId` to **one** agent session and **one** consent (keyed by `roomId`, not origin; a second origin from `room_origins` joining an already-consented room is auto-bound).
+- Routing: canvas-bound messages (`echo`, `propose`, `artifact`, `status`, `run_request`) go to the `room` connection (fallback: `headless`, then queue until one exists). `transcript` and whispers may arrive from any role. `consent`, `hand` and status are mirrored to every connection.
 
 Messages (JSON, `{v:0, type, ...}`):
 
 | Dir | type | fields |
 |---|---|---|
-| page→agent | `hello` | `roomId, peerId, origin, shell: "own"\|"meet"\|"zoom"\|"teams"\|"discord"` |
+| page→agent | `hello` | `roomId, peerId, origin, role: "room"\|"dock"\|"headless", shell: "own"\|"meet"\|"zoom"\|"teams"\|"discord"` |
 | agent→page | `consent` | `granted, token, scopes: ["canvas","transcript"]` |
 | page→agent | `context` | `selection: Card[], viewport, offscreen: {id,type,bounds}[], finishLine, phase, decisions` |
 | page→agent | `transcript` | `speakerPeerId, isOwner, text, final, ts` (Meet: owner mic only) |
