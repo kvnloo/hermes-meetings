@@ -120,7 +120,19 @@ export class Room {
   events(): RoomEvent[] { return this.doc.getList("events").toJSON() as RoomEvent[]; }
 
   // ------------------------------------------------------------ writing helpers
-  private commit(origin?: string): void { this.doc.commit(origin ? { origin } : undefined); }
+  private batching = 0;
+  private commit(origin?: string): void {
+    if (this.batching) return;
+    this.doc.commit(origin ? { origin } : undefined);
+  }
+  /** Run several mutations as one Loro transaction (one update, one event batch). */
+  transact<T>(fn: () => T): T {
+    this.batching++;
+    try { return fn(); } finally {
+      this.batching--;
+      if (!this.batching) this.doc.commit();
+    }
+  }
 
   private writeData(dataMap: LoroMap, type: CardType, data: Record<string, unknown>): void {
     const nested = NESTED_DATA[type] ?? [];

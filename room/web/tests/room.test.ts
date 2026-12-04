@@ -139,3 +139,13 @@ describe("freeSpot", () => {
     void s;
   });
 });
+
+describe("transact", () => {
+  it("batches many creates into one update for peers", () => {
+    let events = 0;
+    B.subscribe(() => events++);
+    A.transact(() => { for (let i = 0; i < 50; i++) A.create(ana, { type: "sticky", x: i, data: { text: String(i) } }); });
+    expect(B.cards().size).toBe(50);
+    expect(events).toBe(1);
+  });
+});
