@@ -92,3 +92,16 @@ describe("ghost tray + folding", () => {
     expect(receiptLine(card({ data: { text: "a\nb   c" } }))).toBe("sticky · Ana: a b c");
   });
 });
+
+describe("variant sets and the ghost limit", () => {
+  it("an agent can propose a set + its 3 variants (counts once)", () => {
+    const all: Card[] = [];
+    const add = (c: Card) => { checkCardChange(agent, undefined, c, all); all.push(c); };
+    add(card({ id: "vs", type: "variant_set", author: agent, state: "ghost", data: { prompt: "p", variantIds: ["v1", "v2", "v3"], marks: {} } }));
+    for (const v of ["v1", "v2", "v3"]) add(card({ id: v, author: agent, state: "ghost", assumption: v }));
+    add(card({ id: "x1", author: agent, state: "ghost" }));
+    add(card({ id: "x2", author: agent, state: "ghost" }));
+    expect(code(() => add(card({ id: "x3", author: agent, state: "ghost" })))).toBe("ghost_limit");
+    expect(visibleGhosts(all, "a1").map((c) => c.id)).toEqual(["vs", "x1", "x2"]);
+  });
+});

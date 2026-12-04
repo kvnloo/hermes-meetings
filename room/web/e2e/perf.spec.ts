@@ -17,7 +17,7 @@ async function seed(page: Page) {
   return page.evaluate(async ({ STICKIES, ARTIFACTS }) => {
     const r = (window as any).__room;
     const enc = new TextEncoder();
-    const refs = [];
+    const refs: unknown[] = [];
     for (let i = 0; i < ARTIFACTS; i++) {
       const html = `<!doctype html><body style="margin:0"><canvas id=c width=400 height=260></canvas><script>
 const x=document.getElementById('c').getContext('2d');let t=0;

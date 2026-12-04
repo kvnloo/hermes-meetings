@@ -1,15 +1,14 @@
 /** Pure card → React Flow node mapping (unit-tested). */
 import type { Node } from "@xyflow/react";
-import { visibleGhosts } from "../model/rules";
+import { variantMembers, visibleGhosts } from "../model/rules";
 import type { Card, Phase } from "../model/types";
 
 export type FlowNode = Node<{ card: Card }>;
 export const FOLDED_H = 36;
 
+/** Cards rendered inside a (non-folded) variant_set instead of on their own. */
 export function variantMemberIds(cards: Iterable<Card>): Set<string> {
-  const s = new Set<string>();
-  for (const c of cards) if (c.type === "variant_set" && c.state !== "folded") for (const id of (c.data.variantIds as string[]) ?? []) s.add(id);
-  return s;
+  return variantMembers([...cards].filter((c) => c.state !== "folded"));
 }
 
 /** Which cards render on the canvas. Ghosts live in the Agent Tray; in diverge they stay hidden until Drop. */
@@ -68,7 +67,7 @@ export function buildNodes(list: Card[], selected: ReadonlySet<string>, override
       draggable: editingId !== c.id,
       ...(parent ? { parentId: parent.id } : {}),
       ...(c.type === "frame" ? { zIndex: -1 } : {}),
-      className: c.state === "ghost" ? "rf-ghost" : undefined,
+      className: c.state === "ghost" && !c.data.patchOf ? "rf-ghost" : undefined,
     };
     cache.set(c.id, { card: c, sel, pos: posKey, node });
     out.push(node);

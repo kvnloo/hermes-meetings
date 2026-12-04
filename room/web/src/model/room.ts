@@ -381,10 +381,12 @@ export class Room {
   proposePatch(actor: Author, patch: Patch, opts: { at?: { x: number; y: number } } = {}): Card {
     const target = this.cache.get(patch.cardId);
     if (!target) throw new RuleViolation("not_found", patch.cardId);
-    const at = opts.at ?? freeSpot(this.cache.values(), target.x + target.w + 24, target.y, target.w, target.h);
+    // previews stay readable even for one-line targets
+    const w = Math.max(target.w, 260), h = Math.max(target.h, 150);
+    const at = opts.at ?? freeSpot(this.cache.values(), target.x + target.w + 24, target.y, w, h);
     return this.create(actor, {
       type: target.type,
-      x: at.x, y: at.y, w: target.w, h: target.h,
+      x: at.x, y: at.y, w, h,
       state: "ghost",
       data: { ...target.data, ...patch.data, patchOf: { cardId: patch.cardId, baseRev: patch.baseRev } satisfies PatchOf },
     });
@@ -423,9 +425,9 @@ export class Room {
   }
 }
 
-/** First spot at (x, y + k*(h+gap)) that overlaps no existing non-folded card. */
+/** First spot at (x, y + k*(h+gap)) that overlaps no existing card (frames are containers, not obstacles). */
 export function freeSpot(cards: Iterable<Card>, x: number, y: number, w: number, h: number, gap = 12): { x: number; y: number } {
-  const list = [...cards].filter((c) => c.state !== "folded");
+  const list = [...cards].filter((c) => c.state !== "folded" && c.type !== "frame");
   for (let k = 0; k < 50; k++) {
     const yy = y + k * (h + gap);
     const hit = list.some((c) => x < c.x + c.w && x + w > c.x && yy < c.y + c.h && yy + h > c.y);

@@ -99,4 +99,8 @@ test("lasso → typed instruction freezes ids+rev, echoes, sends to bridge; agen
   // agent answers with a patch at the frozen rev
   await R(a, (r, s1) => r.bridge.emit({ v: 0, type: "propose", patch: { cardId: s1, baseRev: 0, data: { text: "pricing: $11" } } }), s1);
   await expect(a.locator(".card.patch ins")).toHaveText("pricing: $11");
+  // the tray offers the same patch; Apply there applies it to the target
+  await a.getByTestId("tray").getByRole("button", { name: "Apply" }).click();
+  await expect.poll(() => R(a, (r, s1) => r.room.card(s1).data.text, s1)).toBe("pricing: $11");
+  await expect(a.locator(".card.patch")).toHaveCount(0);
 });

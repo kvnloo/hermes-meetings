@@ -115,7 +115,11 @@ export function AgentTray() {
               <div key={g.id} className="ghost" data-ghost-id={g.id}>
                 <div className="ghost-text">{g.data.patchOf ? "patch → " : ""}{receiptLine(g)}</div>
                 <div className="ghost-actions">
-                  <button onClick={() => tryRule(ctx, () => room.accept(me, g.id))}>Accept</button>
+                  <button onClick={() => {
+                    if (!g.data.patchOf) { tryRule(ctx, () => room.accept(me, g.id)); return; }
+                    const tok = tryRule(ctx, () => room.applyPatch(me, g.id));
+                    if (tok) ui.set((s) => ({ applied: [...s.applied, tok] }));
+                  }}>{g.data.patchOf ? "Apply" : "Accept"}</button>
                   <button onClick={() => tryRule(ctx, () => room.remove(me, [g.id]))}>Dismiss</button>
                 </div>
               </div>

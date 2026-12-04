@@ -59,16 +59,31 @@ export function isAgent(a: Pick<Author, "kind">): boolean {
 }
 
 /** Ghosts of one agent that the tray shows: oldest first, at most 3. */
+/** Ids referenced by any variant_set: they render inside their set, not as separate cards. */
+export function variantMembers(cards: Iterable<Card>): Set<string> {
+  const s = new Set<string>();
+  for (const c of cards) if (c.type === "variant_set") for (const id of (c.data as { variantIds?: string[] }).variantIds ?? []) s.add(id);
+  return s;
+}
+
 export function visibleGhosts(cards: Iterable<Card>, agentPeerId: string): Card[] {
+  const list = [...cards];
+  const members = variantMembers(list);
   const g: Card[] = [];
-  for (const c of cards) if (c.state === "ghost" && c.author.peerId === agentPeerId) g.push(c);
+  for (const c of list) if (c.state === "ghost" && c.author.peerId === agentPeerId && !members.has(c.id)) g.push(c);
   g.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   return g.slice(0, MAX_VISIBLE_GHOSTS_PER_AGENT);
 }
 
+/**
+ * Ghosts that count toward the per-agent limit. A variant_set counts once: its three
+ * variant cards are shown inside it (L1 reading, see CONTRACT-QUESTIONS-L1.md).
+ */
 export function ghostCount(cards: Iterable<Card>, agentPeerId: string): number {
+  const list = [...cards];
+  const members = variantMembers(list);
   let n = 0;
-  for (const c of cards) if (c.state === "ghost" && c.author.peerId === agentPeerId) n++;
+  for (const c of list) if (c.state === "ghost" && c.author.peerId === agentPeerId && !members.has(c.id)) n++;
   return n;
 }
 
@@ -104,7 +119,9 @@ export function checkCardChange(
     }
     if (agent) {
       if (after.state !== "ghost") fail("agent_must_ghost", "agents create cards only as ghosts");
-      if (ghostCount(all, actor.peerId) >= MAX_VISIBLE_GHOSTS_PER_AGENT) {
+      const list = [...all];
+      const isMember = variantMembers(list).has(after.id);
+      if (!isMember && ghostCount(list, actor.peerId) >= MAX_VISIBLE_GHOSTS_PER_AGENT) {
         fail("ghost_limit", `agent ${actor.peerId} already has ${MAX_VISIBLE_GHOSTS_PER_AGENT} ghosts`);
       }
     }
