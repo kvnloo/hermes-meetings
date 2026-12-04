@@ -1,0 +1,23 @@
+# Cloudflare Worker that mints short-lived TURN credentials for the Room.
+# Not deployed by this repo. To deploy (owner only, needs a Cloudflare account):
+#   wrangler secret put TURN_KEY_ID
+#   wrangler secret put TURN_KEY_API_TOKEN
+#   edit ALLOWED_ORIGINS below, then `wrangler deploy`
+name = "hermes-room-turn"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+workers_dev = false
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:5173"
+TURN_TTL_SECONDS = "14400"
+RATE_LIMIT_PER_MINUTE = "30"
+
+# Optional global per-room limit (Workers Rate Limiting). Without it the worker
+# falls back to a best-effort in-isolate window.
+# [[ratelimits]]
+# name = "ROOM_LIMITER"
+# namespace_id = "1001"
+#   [ratelimits.simple]
+#   limit = 30
+#   period = 60
