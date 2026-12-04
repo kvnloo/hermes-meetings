@@ -165,6 +165,15 @@ describe("My Agent dock", () => {
     expect(bridge.received.map((m) => m.type)).toEqual(["hello"]);
   });
 
+  it("offers invite entry instead of a dead Start Room button without a Meet session", async () => {
+    const { dock } = await setup();
+    expect(button("start-room").hidden).toBe(true);
+    const secret = generateRoomSecret();
+    $<HTMLInputElement>("invite").value = secret;
+    button("use-invite").click();
+    await vi.waitFor(() => expect(dock.roomSecret).toBe(secret));
+  });
+
   it("says so when a card meant for the Room page lands in the dock", async () => {
     const { bridge } = await connected();
     document.querySelector<HTMLInputElement>('[data-agent="own"]')!.click();

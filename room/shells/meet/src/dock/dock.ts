@@ -98,10 +98,11 @@ export class Dock {
       },
     });
 
-    const side = options.surface === "side_panel";
-    this.el("start-room").hidden = !side;
-    this.el("use-invite").hidden = side;
-    this.el("start-note").hidden = !side;
+    // Without a working Meet session there is nothing to start; an invite can still be used.
+    const canStart = !!options.startRoom;
+    this.el("start-room").hidden = !canStart;
+    this.el("use-invite").hidden = canStart;
+    this.el("start-note").hidden = !canStart;
     this.click("start-room", () => void this.startRoom());
     this.click("use-invite", () => void this.useInvite());
     this.click("connect", () => this.connect());

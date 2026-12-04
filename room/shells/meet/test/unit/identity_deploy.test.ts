@@ -67,6 +67,12 @@ describe("deployment files", () => {
     }
   });
 
+  it("keeps the filled-in env file out of git, and the example is safe to source", () => {
+    expect(readFileSync(join(root, ".gitignore"), "utf8")).toContain("deploy/project.env\n");
+    const out = execFileSync("bash", ["-euc", 'set -a; . deploy/project.env.example; printf %s "$ADDON_NAME"'], { cwd: root, env: { PATH: process.env.PATH } });
+    expect(String(out)).toBe("Hermes Room");
+  });
+
   it("commits only placeholders, never a real project number or id", () => {
     const example = readFileSync(join(root, "deploy/project.env.example"), "utf8");
     expect(example).toContain("VITE_CLOUD_PROJECT_NUMBER=000000000000");
