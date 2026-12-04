@@ -37,10 +37,12 @@ def normalize_origin(value: str) -> str:
     host = parsed.hostname or ""
     port = parsed.port  # raises ValueError on junk
     rebuilt = f"{parsed.scheme}://{f'[{host}]' if ':' in host else host}" + (f":{port}" if port else "")
-    if (parsed.scheme not in ("https", "http") or not host or "*" in value or value.rstrip("/") != rebuilt
+    if (parsed.scheme not in ("https", "http") or not host or "*" in value
+            or value.rstrip("/").lower() != rebuilt.lower()
             or (parsed.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"))):
         raise ValueError(f"not an exact https (or loopback http) origin: {value!r}")
-    return rebuilt
+    # Browsers leave the default port out of the Origin header.
+    return rebuilt.removesuffix(":443") if parsed.scheme == "https" else rebuilt.removesuffix(":80")
 
 
 class _TabLink:

@@ -31,15 +31,19 @@ def test_listens_on_loopback_only(service):
 
 
 @pytest.mark.parametrize("origins", [[], ["*"], ["null"], ["https://*.example.com"], ["http://room.example.com"],
-                                     ["https://room.example.com/path"], ["file:///tmp"], [""], "https://a.test"])
+                                     ["https://room.example.com/path"], ["file:///tmp"], [""],
+                                     "https://a.test"])  # last: a bare string instead of a list
 def test_origin_config_must_be_exact(origins):
     with pytest.raises(ValueError):
         BridgeServer(RoomHub(), origins)
 
 
 def test_origin_normalization():
-    assert normalize_origin("https://Room.Example.com/") if False else True
+    assert normalize_origin("https://Room.Example.com") == "https://room.example.com"
     assert normalize_origin("https://room.example.com/") == "https://room.example.com"
+    assert normalize_origin("https://room.example.com:443") == "https://room.example.com"
+    assert normalize_origin("https://room.example.com:8443") == "https://room.example.com:8443"
+    assert normalize_origin("http://localhost:80") == "http://localhost"
     assert normalize_origin("http://localhost:5173") == "http://localhost:5173"
     assert normalize_origin("http://127.0.0.1:5173") == "http://127.0.0.1:5173"
 
