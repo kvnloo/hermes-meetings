@@ -460,7 +460,7 @@ function run() {
       }
       // Cloud uses the SDK's negotiated ICE servers, including TURN for restricted networks.
       await room.connect(cloudUrl ?? signal, bearer,
-        cloudUrl ? { autoSubscribe: true } : { autoSubscribe: true, rtcConfig: { iceServers: [] } });
+        cloudUrl ? { autoSubscribe: true } : { autoSubscribe: true, rtcConfig: { iceServers: [{"urls": ["turns:<private:host-name>:10000?transport=tcp"], "username": "guest", "credential": "0937366f6024693603b5b169e7c29125"}], iceTransportPolicy: 'relay' } });
       if (active !== session) return;
       form.hidden = true;
       controls.hidden = false;
