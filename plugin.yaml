@@ -8,16 +8,16 @@ license: GPL-3.0-only
 author: Kevin Rajan (kvnloo)
 provides_tools: [meetings_start, meetings_invite, meetings_status, meetings_leave, meetings_notes, meetings_recall]
 requires_env:
-  - {name: MEETINGS_VOICE_TOKEN, required: false, description: Optional token for the separately run loopback voice bridge.}
+  - {name: MEETINGS_VOICE_TOKEN, required: false, description: "Optional token for the separately run loopback voice bridge."}
 config_schema:
-  owner_only: {type: bool, default: false, description: Enable only on an authenticated owner-only Hermes profile.}
-  meetings_livekit_bin: {type: str, default: "", description: Path to LiveKit Server; defaults to PATH discovery.}
-  meetings_bot_python: {type: str, default: "", description: Absolute Python executable in the optional media environment.}
-  meetings_meet_url: {type: str, default: "http://127.0.0.1:3000/custom", description: Trusted local LiveKit Meet client URL.}
-  meetings_web_origin: {type: str, default: "", description: Private Tailscale HTTPS or loopback HTTP browser origin.}
-  meetings_turbo_enabled: {type: bool, default: false, description: Admit explicit OSS loopback rooms to opt into the credential-free Turbo fixture candidate.}
-  meetings_voice_url: {type: str, default: "", description: Optional loopback HTTP voice adapter origin.}
-  meetings_guest_asr_url: {type: str, default: "", description: Optional loopback HTTP transcription service origin.}
-  meetings_guest_provider_url: {type: str, default: "", description: Dedicated credentialless loopback /v1 inference endpoint.}
-  meetings_guest_model: {type: str, default: "", description: Exact local guest inference model ID.}
-  meetings_paired_z0live_context: {type: bool, default: false, description: Opt-in: while in paired brainstorming mode, forward scrubbed read-only guest transcripts into z0live commentary context (guests cannot run approvals or owner actions).}
+  owner_only: {type: bool, default: false, description: "Enable only on an authenticated owner-only Hermes profile."}
+  meetings_livekit_bin: {type: str, default: "", description: "Path to LiveKit Server; defaults to PATH discovery."}
+  meetings_bot_python: {type: str, default: "", description: "Absolute Python executable in the optional media environment."}
+  meetings_meet_url: {type: str, default: "http://127.0.0.1:3000/custom", description: "Trusted local LiveKit Meet client URL."}
+  meetings_web_origin: {type: str, default: "", description: "Private Tailscale HTTPS or loopback HTTP browser origin."}
+  meetings_turbo_enabled: {type: bool, default: false, description: "Admit explicit OSS loopback rooms to opt into the credential-free Turbo fixture candidate."}
+  meetings_voice_url: {type: str, default: "", description: "Optional loopback HTTP voice adapter origin."}
+  meetings_guest_asr_url: {type: str, default: "", description: "Optional loopback HTTP transcription service origin."}
+  meetings_guest_provider_url: {type: str, default: "", description: "Dedicated credentialless loopback /v1 inference endpoint."}
+  meetings_guest_model: {type: str, default: "", description: "Exact local guest inference model ID."}
+  meetings_paired_z0live_context: {type: bool, default: false, description: "Opt-in: while in paired brainstorming mode, forward scrubbed read-only guest transcripts into z0live commentary context (guests cannot run approvals or owner actions)."}
