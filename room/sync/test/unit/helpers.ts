@@ -15,7 +15,7 @@ export function deltaOf(doc: LoroDoc, fn: (d: LoroDoc) => void): Uint8Array {
   return f.export({ mode: 'update', from: doc.oplogVersion() })
 }
 
-export const waitFor = async (pred: () => boolean | Promise<boolean>, ms = 5000, what = 'condition') => {
+export const waitFor = async (pred: () => boolean | undefined | Promise<boolean>, ms = 5000, what = 'condition') => {
   const t0 = Date.now()
   while (!(await pred())) {
     if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
