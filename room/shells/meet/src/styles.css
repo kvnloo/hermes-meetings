@@ -1,0 +1,23 @@
+:root { color-scheme: dark light; font: 13px/1.4 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #202124; color: #e8eaed; overflow-x: hidden; }
+body.dock main { max-width: 480px; margin: 0 auto; padding: 8px 12px 24px; overflow-wrap: anywhere; }
+h1 { font-size: 16px; margin: 4px 0; }
+h2 { font-size: 13px; margin: 0 0 6px; }
+section { border-top: 1px solid #5f6368; padding: 10px 0; }
+p { margin: 4px 0; }
+p:empty { display: none; }
+ul { list-style: none; margin: 4px 0; padding: 0; }
+.muted { color: #bdc1c6; font-size: 12px; }
+.error { color: #f6aea9; }
+button { font: inherit; padding: 6px 12px; margin: 2px 4px 2px 0; border-radius: 16px; border: 1px solid #8ab4f8; background: transparent; color: #8ab4f8; cursor: pointer; }
+button.primary { background: #8ab4f8; color: #202124; }
+button:disabled { opacity: 0.45; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #fdd663; outline-offset: 1px; }
+input:not([type="checkbox"]), textarea { width: 100%; font: inherit; padding: 6px 8px; margin: 2px 0; border-radius: 6px; border: 1px solid #5f6368; background: #303134; color: inherit; }
+[hidden] { display: none !important; }
+body.stage main { display: flex; flex-direction: column; height: 100vh; }
+body.stage nav { display: flex; gap: 8px; align-items: center; padding: 4px 8px; }
+body.stage nav strong { color: #202124; background: #fdd663; padding: 4px 8px; border-radius: 4px; }
+body.stage iframe { flex: 1; width: 100%; border: 0; }
+body.stage p { padding: 0 12px; }
