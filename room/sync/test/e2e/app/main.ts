@@ -11,7 +11,12 @@ import { idbStore } from '../../../src/store'
 
 const q = new URLSearchParams(location.search)
 const relayUrls = [q.get('relay')!]
-const opts = () => ({ relayUrls, iceServers: [] as RTCIceServer[], persistDebounceMs: 20, syncIntervalMs: 1000, name: q.get('name') ?? undefined })
+const turn = q.get('turn') === '1'
+const opts = () => ({
+  relayUrls, iceServers: [] as RTCIceServer[], persistDebounceMs: 20, syncIntervalMs: 1000, name: q.get('name') ?? undefined,
+  // ?turn=1: fetch ICE servers from the page origin's /turn (worker-shaped response backed by a local coturn) and force relay
+  ...(turn ? { turnUrl: location.origin, iceTransportPolicy: 'relay' as const } : {}),
+})
 let room: RoomSession | null = null
 let agent: ReturnType<RoomSession['agent']> | null = null
 const presence: Presence[][] = []
@@ -104,11 +109,10 @@ const R = () => { if (!room) throw new Error('no room'); return room }
       const pc = R().getNet().connectionOf?.(tid)
       if (!pc) continue
       const stats = await pc.getStats()
-      stats.forEach((s: any) => {
-        if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') {
-          const local = stats.get(s.localCandidateId) as any
-          out.push(local?.candidateType)
-        }
+      stats.forEach((t: any) => {
+        if (t.type !== 'transport' || !t.selectedCandidatePairId) return
+        const pair = stats.get(t.selectedCandidatePairId) as any
+        out.push((stats.get(pair?.localCandidateId) as any)?.candidateType)
       })
     }
     return out

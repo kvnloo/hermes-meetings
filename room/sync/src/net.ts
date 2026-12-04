@@ -48,6 +48,10 @@ export type TrysteroOptions = {
   iceServers?: RTCIceServer[]
   /** Appended TURN servers (Cloudflare Realtime TURN from room/turn-worker). */
   turnServers?: RTCIceServer[]
+  /** "relay" forces TURN (privacy mode / tests). Default "all": direct first, relay as fallback. */
+  iceTransportPolicy?: RTCIceTransportPolicy
+  /** Largest single message accepted from a peer (default 64 MiB). */
+  maxReceiveBytes?: number
 }
 
 export async function trysteroNet(o: TrysteroOptions): Promise<Net> {
@@ -56,7 +60,10 @@ export async function trysteroNet(o: TrysteroOptions): Promise<Net> {
     password: o.password,
     identity: 'none',
     ...(o.relayUrls?.length ? { relayConfig: { urls: o.relayUrls, redundancy: o.relayUrls.length } } : {}),
-    ...(o.iceServers ? { rtcConfig: { iceServers: o.iceServers } } : {}),
+    maxReceiveBytes: o.maxReceiveBytes ?? 64 * 1024 * 1024,
+    ...(o.iceServers || o.iceTransportPolicy
+      ? { rtcConfig: { ...(o.iceServers ? { iceServers: o.iceServers } : {}), ...(o.iceTransportPolicy ? { iceTransportPolicy: o.iceTransportPolicy } : {}) } }
+      : {}),
     ...(o.turnServers?.length ? { turnConfig: o.turnServers as never } : {}),
   }, o.roomId)
   const self = await room.getSelf()

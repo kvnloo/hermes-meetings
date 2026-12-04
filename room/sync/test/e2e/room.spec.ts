@@ -4,21 +4,21 @@ const RELAY = 'ws://127.0.0.1:7447'
 type Hm = any
 declare const hm: Hm
 
-async function openPage(ctx: BrowserContext, name: string, hash = ''): Promise<Page> {
+async function openPage(ctx: BrowserContext, name: string, extra = ''): Promise<Page> {
   const page = await ctx.newPage()
   page.on('pageerror', (e) => console.log(`[${name}] pageerror`, e.message))
   page.on('console', (m) => { if (m.type() === 'error') console.log(`[${name}]`, m.text()) })
-  await page.goto(`/index.html?relay=${encodeURIComponent(RELAY)}&name=${name}${hash}`)
+  await page.goto(`/index.html?relay=${encodeURIComponent(RELAY)}&name=${name}${extra}`)
   await page.waitForFunction(() => (window as any).hmReady === true)
   return page
 }
 
-async function threePeers(browser: Browser) {
+async function threePeers(browser: Browser, extra = '') {
   const ctx = await Promise.all([0, 1, 2].map(() => browser.newContext()))
-  const host = await openPage(ctx[0], 'host')
+  const host = await openPage(ctx[0], 'host', extra)
   const { link } = await host.evaluate(() => hm.create())
-  const g1 = await openPage(ctx[1], 'g1')
-  const g2 = await openPage(ctx[2], 'g2')
+  const g1 = await openPage(ctx[1], 'g1', extra)
+  const g2 = await openPage(ctx[2], 'g2', extra)
   await Promise.all([g1, g2].map((p) => p.evaluate((l) => hm.join(l), link)))
   for (const p of [g1, g2]) await expect.poll(() => p.evaluate(() => hm.status().readOnly), { timeout: 20_000 }).toBe(false)
   return { ctx, host, g1, g2, link, close: () => Promise.all(ctx.map((c) => c.close())) }
@@ -45,11 +45,17 @@ test('3 browsers converge through local Nostr signalling + WebRTC', async ({ bro
   const ms = Date.now() - t0
   console.log(`edit g2 -> g1 visible in ${ms} ms`)
   expect(ms).toBeLessThan(1000)
+  // direct path (no TURN configured in this test): every selected pair uses host candidates
+  for (const p of [host, g1, g2]) {
+    const types = await p.evaluate(() => hm.candidateTypes())
+    expect(types.length).toBe(2)
+    expect(types.every((t: string) => t !== 'relay')).toBe(true)
+  }
   await close()
 })
 
 test('host reload: board survives and everyone resyncs', async ({ browser }) => {
-  const { ctx, host, g1, g2, close } = await threePeers(browser)
+  const { host, g1, g2, close } = await threePeers(browser)
   await host.evaluate(() => { hm.addCard('from-host') })
   await g1.evaluate(() => { hm.addCard('from-g1') })
   await expect.poll(() => cardIds(host), { timeout: 10_000 }).toEqual(['from-g1', 'from-host'])
@@ -65,7 +71,6 @@ test('host reload: board survives and everyone resyncs', async ({ browser }) => 
   for (const p of [g1, g2]) await expect.poll(() => p.evaluate(() => hm.status().readOnly), { timeout: 20_000 }).toBe(false)
   await g2.evaluate(() => hm.addCard('after-reload'))
   for (const p of [host, g1, g2]) await expect.poll(() => cardIds(p), { timeout: 10_000 }).toEqual(['after-reload', 'from-g1', 'from-host'])
-  void ctx
   await close()
 })
 
@@ -92,8 +97,6 @@ test('room goes read-only when the host leaves, writable when it returns', async
   expect(err).toMatch(/readonly|detached/i)
   expect(await cardIds(g1)).not.toContain('while-host-away')
   // host comes back in the same browser profile
-  const link = await g1.evaluate(() => hm.status().roomId)
-  void link
   const host2 = await openPage(ctx[0], 'host2')
   const secret = await g1.evaluate(() => (window as any).__room.secret)
   await host2.evaluate((s) => hm.join(`https://room.example/r#${s}`), secret)
@@ -186,5 +189,18 @@ test('mesh voice/video: every peer receives the other two streams', async ({ bro
       remote: [{ video: 1, audio: 1, live: true }, { video: 1, audio: 1, live: true }],
     })
   }
+  await close()
+})
+
+test('TURN fallback: relay-only ICE via turnUrl still syncs (local coturn)', async ({ browser, request }) => {
+  const { turn } = await (await request.get('/turn-available')).json()
+  test.skip(!turn, 'turnserver (coturn) not installed on this machine')
+  const { host, g1, g2, close } = await threePeers(browser, '&turn=1')
+  for (const p of [host, g1, g2]) {
+    const types = await p.evaluate(() => hm.candidateTypes())
+    expect(types).toEqual(['relay', 'relay'])
+  }
+  await g1.evaluate(() => hm.addCard('via-turn'))
+  for (const p of [host, g2]) await expect.poll(() => cardIds(p), { timeout: 10_000 }).toContain('via-turn')
   await close()
 })

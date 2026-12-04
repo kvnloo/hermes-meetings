@@ -35,6 +35,8 @@ export type RoomOptions = {
   iceServers?: RTCIceServer[]
   /** Base URL of room/turn-worker; when set, TURN servers are fetched and appended. */
   turnUrl?: string
+  /** "relay" forces TURN-only ICE. Default: direct first, TURN fallback. */
+  iceTransportPolicy?: RTCIceTransportPolicy
   /** Inject a network (tests). Default: Trystero Nostr strategy. */
   net?: (keys: RoomKeys) => Promise<Net>
   name?: string
@@ -120,7 +122,7 @@ export class RoomSession implements RoomTransport {
     if (opts.net) net = await opts.net(keys)
     else {
       const turnServers = opts.turnUrl ? await fetchIceServers(opts.turnUrl, keys.roomId) : []
-      net = await trysteroNet({ appId: APP_ID, roomId: keys.roomId, password: keys.password, relayUrls: opts.relayUrls, iceServers: opts.iceServers, turnServers })
+      net = await trysteroNet({ appId: APP_ID, roomId: keys.roomId, password: keys.password, relayUrls: opts.relayUrls, iceServers: opts.iceServers, turnServers, iceTransportPolicy: opts.iceTransportPolicy })
     }
     const s = new RoomSession(keys, identity, isHost, pin, store, net, opts)
     if (isHost) {
