@@ -1,0 +1,4 @@
+websockets>=13,<16
+jsonschema>=4.10,<5
+pytest>=8,<10
+pyyaml>=6,<7
