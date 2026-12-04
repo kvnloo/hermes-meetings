@@ -165,6 +165,13 @@ describe("My Agent dock", () => {
     expect(bridge.received.map((m) => m.type)).toEqual(["hello"]);
   });
 
+  it("says so when a card meant for the Room page lands in the dock", async () => {
+    const { bridge } = await connected();
+    document.querySelector<HTMLInputElement>('[data-agent="own"]')!.click();
+    bridge.send({ type: "propose", card: { id: "c" } });
+    await vi.waitFor(() => expect($("misrouted").textContent).toMatch(/not on the board/));
+  });
+
   it("adopts the identity announced by the Room and asks to reconnect", async () => {
     const { dock, bridge } = await connected();
     dock.handleRoomMessage({ type: "room.identity", peerId: "ZZZZZZZZZZZZZZZZ" });

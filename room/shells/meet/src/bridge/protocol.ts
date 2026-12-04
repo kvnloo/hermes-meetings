@@ -19,7 +19,7 @@ export interface Transcript {
   text: string;
   final: boolean;
   ts: number;
-  /** The per-tab consent token. §5 does not say how it is presented; see questions file. */
+  /** The per-tab consent token. §5 does not list it; L3 requires it here. See questions file. */
   token: string;
 }
 
@@ -29,7 +29,9 @@ export type AgentToDock =
   | { type: "consent"; granted: boolean; token: string; scopes: Scope[] }
   | { type: "echo"; heard: string; intent: string }
   | { type: "status"; text: string; checks?: { passed: number; total: number } }
-  | { type: "run_request"; id: string; summary: string; estSec: number };
+  | { type: "run_request"; id: string; summary: string; estSec: number }
+  /** A canvas message the dock cannot show. It was meant for the Room page. */
+  | { type: "misrouted"; kind: "propose" | "artifact" };
 
 const MAX_FRAME = 1_000_000;
 const clip = (s: string) => s.slice(0, 2000);
@@ -71,7 +73,10 @@ export function parseAgentMessage(raw: unknown): AgentToDock | null {
       return typeof m.id === "string" && typeof m.summary === "string" && typeof m.estSec === "number"
         ? { type: "run_request", id: clip(m.id), summary: clip(m.summary), estSec: m.estSec }
         : null;
+    case "propose":
+    case "artifact":
+      return { type: "misrouted", kind: m.type };
     default:
-      return null; // propose / artifact / future types belong to the Room page
+      return null;
   }
 }

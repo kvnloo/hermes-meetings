@@ -19,6 +19,7 @@ export const DOCK_TEMPLATE = `
   <button data-testid="connect">Connect my Hermes</button>
   <button data-testid="disconnect">Disconnect</button>
   <p class="error" data-testid="bridge-hint"></p>
+  <p class="error" data-testid="misrouted" role="alert"></p>
 </section>
 
 <section aria-labelledby="h-voice">

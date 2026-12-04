@@ -30,6 +30,7 @@ export interface DockOptions {
 }
 
 type Activity = Exclude<AgentToDock, { type: "consent" }>;
+type Shown = Exclude<Activity, { type: "misrouted" }>;
 
 interface Prefs {
   headsDown: boolean;
@@ -42,7 +43,7 @@ const PREFS_KEY = "hermes-room/dock-prefs";
 const BRIDGE_TEXT: Record<BridgeState, string> = {
   disconnected: "Not connected",
   connecting: "Connecting to Hermes on this computer…",
-  awaiting_consent: "Waiting for you to approve this room in Hermes",
+  awaiting_consent: "Waiting for you to approve this room in Hermes. No prompt? Ask your agent to check the Room.",
   granted: "Connected",
   denied: "Hermes declined this room",
   unreachable: "Cannot reach Hermes on this computer",
@@ -69,7 +70,7 @@ export class Dock {
   private readonly listener: OwnerListener;
   private prefs: Prefs;
   private agents: RoomAgent[] = [];
-  private held: Activity[] = [];
+  private held: Shown[] = [];
   private roomEpoch = 0;
   private readonly options: DockOptions;
 
@@ -168,6 +169,7 @@ export class Dock {
   connect(): void {
     if (!this.secret || this.bridge) return;
     this.text("bridge-hint", "");
+    this.text("misrouted", "");
     const bridge = new BridgeClient({
       roomId: this.roomId,
       peerId: this.peerId,
@@ -205,13 +207,18 @@ export class Dock {
         "bridge-hint",
         blocked
           ? "Meet did not let this panel reach your computer. Open the dock in its own tab."
-          : "Is Hermes running with the hermes-room plugin, and is this add-on's origin in room_origins? Your browser may also ask to allow local network access.",
+          : "Is Hermes running with the hermes-room plugin, has your agent used a room tool (that starts the bridge), and is this add-on's origin in room_origins? Your browser may also ask to allow local network access.",
       );
     }
     this.render();
   }
 
   private onAgent(message: Activity): void {
+    if (message.type === "misrouted") {
+      // Never lose an agent's card silently, whatever the mute settings say.
+      this.text("misrouted", `Your agent sent a ${message.kind === "artifact" ? "result" : "card"} to this panel instead of the Room, so it is not on the board. Ask your agent to resend after reconnecting the Room page.`);
+      return;
+    }
     if (this.prefs.ownMuted) return;
     if (this.prefs.headsDown) {
       this.held = [...this.held.slice(-49), message];
@@ -221,7 +228,7 @@ export class Dock {
     }
   }
 
-  private show(message: Activity): void {
+  private show(message: Shown): void {
     if (message.type === "echo") {
       this.text("echo", `Heard: “${message.heard}” → ${message.intent}`);
     } else if (message.type === "status") {

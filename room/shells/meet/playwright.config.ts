@@ -4,8 +4,8 @@ const channel = process.env.PW_CHANNEL ?? "chrome";
 const media = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"];
 
 export default defineConfig({
-  testDir: "test/e2e",
-  testMatch: "*.spec.ts",
+  testDir: "test",
+  testMatch: "{e2e,interop}/*.spec.ts",
   workers: 1, // fixed ports, including the contract's 8797
   reporter: "list",
   timeout: 30_000,
@@ -13,13 +13,19 @@ export default defineConfig({
   projects: [
     {
       name: "meet",
-      testIgnore: "lna.spec.ts",
+      testMatch: "e2e/meet.spec.ts",
+      use: { channel, launchOptions: { args: media } },
+    },
+    {
+      // The real L3 bridge; skips when room/bridge is not present.
+      name: "l3-interop",
+      testMatch: "interop/l3.spec.ts",
       use: { channel, launchOptions: { args: media } },
     },
     {
       // Makes Chrome treat the test pages as public sites, so its Local Network Access gate applies.
       name: "local-network-access",
-      testMatch: "lna.spec.ts",
+      testMatch: "e2e/lna.spec.ts",
       use: {
         channel,
         launchOptions: {
