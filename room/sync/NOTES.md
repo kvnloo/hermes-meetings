@@ -54,7 +54,7 @@
   chunk makes the whole blob fail verification; it is dropped and refetched, but the sending peer
   is not identified.
 - Holders must have the complete blob; partial holders do not serve.
-- 10 MiB over loopback WebRTC: ~230–280 ms in the e2e runs.
+- 10 MiB over loopback WebRTC: 0.23–1.2 s across the e2e runs on this box.
 
 ## Mesh
 - Mesh tested with Chromium fake devices (3 peers, each receives 2 remote streams with audio +

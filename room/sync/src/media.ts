@@ -40,7 +40,10 @@ export function createMesh(net: Net, opts: { maxTiles?: number } = {}) {
     net.onPeerLeave((tid) => {
       sentTo.delete(tid)
       const had = remote.delete(tid)
-      if (over && participants() <= max) over = false
+      if (over && participants() <= max) {
+        over = false
+        for (const p of net.peers()) offer(p) // someone who was waiting now fits
+      }
       if (had || !over) emit()
     }),
   ]
