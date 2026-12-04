@@ -2,7 +2,7 @@ import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
 import { UndoManager } from "loro-crdt";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, type CanvasApi } from "../canvas/Canvas";
-import type { Room } from "../model/room";
+import { defaultSize, freeSpot, newId, type Room } from "../model/room";
 import type { RoomTransport } from "../model/transport";
 import type { AgentToPage, Author, Card, Presence } from "../model/types";
 import { BLOB_MAX_BYTES } from "../model/types";
@@ -83,9 +83,12 @@ function Inner({ room, transport, me, agent, cull, test }: AppProps) {
     const bottom = cards.length ? Math.max(...cards.map((c) => c.y + c.h)) : api.current?.center().y ?? 0;
     const rev = cardIds.length === 1 ? revs[cardIds[0]] : revs;
     try {
-      const c = room.create(me, { type: "echo", x: Math.round(right + 24), y: Math.round(bottom + 16), data: { heard, target: { cardIds, rev }, intent } });
-      eos.set(c.id, eosAt);
-      return c;
+      // register end-of-speech before the card exists so the first paint can always find it
+      const id = newId("ec");
+      eos.set(id, eosAt);
+      const size = defaultSize("echo");
+      const at = freeSpot(room.cards().values(), Math.round(right + 24), Math.round(bottom + 16), size.w, size.h);
+      return room.create(me, { id, type: "echo", ...at, data: { heard, target: { cardIds, rev }, intent } });
     } catch (e) { toast((e as Error).message, "error"); return undefined; }
   }, [room, me, eos, toast]);
 

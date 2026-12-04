@@ -129,3 +129,13 @@ describe("decisions", () => {
     expect(err(() => A.addDecision(herm, "x"))).toBe("agent_meta");
   });
 });
+
+describe("freeSpot", () => {
+  it("stacks below occupied space", async () => {
+    const { freeSpot } = await import("../src/model/room");
+    const s = A.create(ana, { type: "sticky", x: 0, y: 0, w: 100, h: 100, data: { text: "" } });
+    expect(freeSpot(A.cards().values(), 0, 0, 100, 50)).toEqual({ x: 0, y: 124 });
+    expect(freeSpot(A.cards().values(), 200, 0, 100, 50)).toEqual({ x: 200, y: 0 });
+    void s;
+  });
+});

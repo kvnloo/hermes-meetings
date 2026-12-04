@@ -369,7 +369,7 @@ export class Room {
   proposePatch(actor: Author, patch: Patch, opts: { at?: { x: number; y: number } } = {}): Card {
     const target = this.cache.get(patch.cardId);
     if (!target) throw new RuleViolation("not_found", patch.cardId);
-    const at = opts.at ?? { x: target.x + target.w + 24, y: target.y };
+    const at = opts.at ?? freeSpot(this.cache.values(), target.x + target.w + 24, target.y, target.w, target.h);
     return this.create(actor, {
       type: target.type,
       x: at.x, y: at.y, w: target.w, h: target.h,
@@ -409,6 +409,17 @@ export class Room {
     this.logEvent("proposal_undone", actor.peerId, { cardId: t.id });
     return c;
   }
+}
+
+/** First spot at (x, y + k*(h+gap)) that overlaps no existing non-folded card. */
+export function freeSpot(cards: Iterable<Card>, x: number, y: number, w: number, h: number, gap = 12): { x: number; y: number } {
+  const list = [...cards].filter((c) => c.state !== "folded");
+  for (let k = 0; k < 50; k++) {
+    const yy = y + k * (h + gap);
+    const hit = list.some((c) => x < c.x + c.w && x + w > c.x && yy < c.y + c.h && yy + h > c.y);
+    if (!hit) return { x, y: yy };
+  }
+  return { x, y };
 }
 
 /** Seed defaults (title/phase) if the doc is empty. */

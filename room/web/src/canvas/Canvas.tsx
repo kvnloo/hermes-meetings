@@ -105,12 +105,12 @@ export function Canvas({ apiRef, cull: cullProp }: { apiRef: React.MutableRefObj
     if (ids.length) openInstruction(ids);
   }, [rf]);
 
-  const openInstruction = useCallback((ids: string[]) => {
+  const openInstruction = useCallback((ids: string[], draft?: string) => {
     const cards = ids.map((id) => room.card(id)).filter(Boolean) as Card[];
     if (!cards.length) return;
     const right = Math.max(...cards.map((c) => c.x + c.w));
     const top = Math.min(...cards.map((c) => c.y));
-    ui.set({ instruction: { cardIds: cards.map((c) => c.id), revs: Object.fromEntries(cards.map((c) => [c.id, c.rev])), anchor: { x: right + 24, y: top } } });
+    ui.set({ instruction: { cardIds: cards.map((c) => c.id), revs: Object.fromEntries(cards.map((c) => [c.id, c.rev])), anchor: { x: right + 24, y: top }, draft } });
   }, [room]);
 
   // ---------------------------------------------------------------- keyboard
@@ -133,8 +133,7 @@ export function Canvas({ apiRef, cull: cullProp }: { apiRef: React.MutableRefObj
       e.preventDefault();
       if (selected.size && e.key !== "n" && e.key !== "N") {
         // typing with a selection = instruction for that selection
-        openInstruction([...selected]);
-        ui.set((s) => ({ instruction: s.instruction && { ...s.instruction, draft: e.key } }));
+        openInstruction([...selected], e.key);
         return;
       }
       const text = e.key === "n" || e.key === "N" ? "" : e.key;
