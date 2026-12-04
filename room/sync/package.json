@@ -9,7 +9,13 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {},
+  "scripts": {
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "typecheck": "tsc -p .",
+    "build:e2e": "node test/e2e/build.mjs",
+    "relay": "node test/support/nostr-relay.mjs"
+  },
   "dependencies": {
     "loro-crdt": "^1.20.0",
     "trystero": "^0.27.0"
