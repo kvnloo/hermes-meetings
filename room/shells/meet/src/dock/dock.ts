@@ -100,6 +100,7 @@ export class Dock {
     const side = options.surface === "side_panel";
     this.el("start-room").hidden = !side;
     this.el("use-invite").hidden = side;
+    this.el("start-note").hidden = !side;
     this.click("start-room", () => void this.startRoom());
     this.click("use-invite", () => void this.useInvite());
     this.click("connect", () => this.connect());

@@ -8,6 +8,7 @@ section { border-top: 1px solid #5f6368; padding: 10px 0; }
 p { margin: 4px 0; }
 p:empty { display: none; }
 ul { list-style: none; margin: 4px 0; padding: 0; }
+label input { margin: 0 6px 0 0; vertical-align: middle; }
 .muted { color: #bdc1c6; font-size: 12px; }
 .error { color: #f6aea9; }
 button { font: inherit; padding: 6px 12px; margin: 2px 4px 2px 0; border-radius: 16px; border: 1px solid #8ab4f8; background: transparent; color: #8ab4f8; cursor: pointer; }

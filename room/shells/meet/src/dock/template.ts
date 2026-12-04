@@ -8,7 +8,7 @@ export const DOCK_TEMPLATE = `
     placeholder="Invite link (optional)" aria-label="Existing Room invite link" />
   <button data-testid="start-room" class="primary">Start Room</button>
   <button data-testid="use-invite">Use this invite</button>
-  <p class="muted">Start Room shares the room invite secret through the Meet activity: it passes through Google, and anyone in this call who joins can open the board. Leave the field empty for a fresh room.</p>
+  <p class="muted" data-testid="start-note">Start Room shares the room invite secret through the Meet activity: it passes through Google, and anyone in this call who joins can open the board. Leave the field empty for a fresh room.</p>
   <p class="error" data-testid="room-error" role="alert"></p>
 </section>
 
