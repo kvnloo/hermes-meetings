@@ -128,6 +128,6 @@ and the approval prompt appears, only when your agent calls a `room_*` tool.
 ## Licences
 
 GPL-3.0-only. No runtime npm dependencies. Development only: Vite, Vitest,
-happy-dom, ws (MIT); TypeScript, Playwright (Apache-2.0). Google's add-ons SDK
+happy-dom, ws (MIT); TypeScript, Playwright (Apache-2.0); Vite pulls in `lightningcss` (MPL-2.0). Google's add-ons SDK
 is loaded from `gstatic.com` at run time under Google's terms and is not
 vendored (item 12 of the questions file).
