@@ -123,6 +123,21 @@ describe('RoomSession over an in-memory network', () => {
     expect(same([host, g1, g2])).toBe(true)
   })
 
+  it('an agent update right after a human edit in the same tab is not rejected for missing history', async () => {
+    const { host, g1 } = await threePeers()
+    const agent = g1.agent(await createAgentIdentity(g1.identity))
+    const mine = agentAuthor(agent.identity.peerId, g1.peerId)
+    for (let i = 0; i < 10; i++) {
+      edit(g1, (d) => d.getMap('cards').set(`h${i}`, card(`h${i}`, human(g1.peerId))))
+      const v = await agent.commit((d) => {
+        d.getMap('cards').delete(`g${i - 1}`)
+        d.getMap('cards').set(`g${i}`, card(`g${i}`, mine, { state: 'ghost' }))
+      })
+      expect(v).toEqual({ ok: true })
+    }
+    await waitFor(() => 'g9' in cards(host) && 'h9' in cards(host), 3000)
+  })
+
   it('host-tab agent is checked locally by the same rules', async () => {
     const env = setup()
     const host = await env.track(createRoom(undefined, env.mk()))

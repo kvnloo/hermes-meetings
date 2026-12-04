@@ -308,7 +308,13 @@ export class RoomSession implements RoomTransport {
     await this.ch.doc.send(bytes, { target: target ?? null, metadata: { k: kind, pub: this.identity.pub, sig } }).catch(() => {})
   }
 
-  private broadcastUpdate(u: Uint8Array) { return this.signedDocSend('u', u) }
+  /** Doc sends are serialized so peers (and the host's rule check) see our updates in causal order. */
+  private sendChain: Promise<unknown> = Promise.resolve()
+  private broadcastUpdate(u: Uint8Array) {
+    const p = this.sendChain.then(() => this.signedDocSend('u', u))
+    this.sendChain = p
+    return p
+  }
 
   private sendSnapshot(tid: string) { return this.signedDocSend('snap', this.doc.export({ mode: 'snapshot' }), tid) }
 
@@ -360,6 +366,7 @@ export class RoomSession implements RoomTransport {
     const meta = { cert: identity.cert, sig } as unknown as Json
     if (this.isHost) return (await this.onAgentUpdate(update, meta)) as AgentVerdict
     if (!this.hostTid) return { ok: false, reason: 'host offline: room is read-only' }
+    await this.sendChain // our own human edits the agent's fork builds on must reach the host first
     let r: AgentVerdict
     try { r = (await this.ch.agentup.request(update, { target: this.hostTid, metadata: meta, timeoutMs: 10_000 })) as AgentVerdict }
     catch (e) { return { ok: false, reason: `host unreachable: ${String((e as Error)?.message ?? e)}` } }
