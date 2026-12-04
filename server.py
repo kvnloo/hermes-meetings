@@ -17,6 +17,7 @@ import hmac
 import ipaddress
 import json
 import os
+import selectors
 import secrets
 import shutil
 
@@ -46,7 +47,7 @@ def child_env():
     return {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "SYSTEMROOT") if name in os.environ}
 
 
-def stop_process(proc):
+def _terminate_child(proc):
     if proc.poll() is None:
         proc.terminate()
         try:
@@ -54,6 +55,52 @@ def stop_process(proc):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def _supervise_child(fd, argv):
+    # Only the controller holds the other end. Even SIGKILL closes it.
+    with socket.socket(fileno=fd) as lifetime, selectors.DefaultSelector() as selector:
+        selector.register(lifetime, selectors.EVENT_READ)
+        child = subprocess.Popen(argv)
+        try:
+            lifetime.sendall(f"{child.pid}\n".encode())
+            while child.poll() is None:
+                if selector.select(0.2):
+                    break
+        finally:
+            _terminate_child(child)
+        return child.returncode
+
+
+def _start_child(argv, **kwargs):
+    lifetime, supervisor = socket.socketpair()
+    with supervisor:
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-IB", str(Path(__file__).resolve()), str(supervisor.fileno()), *argv],
+                pass_fds=(supervisor.fileno(),), start_new_session=True, **kwargs,
+            )
+        except BaseException:
+            lifetime.close()
+            raise
+    proc.lifetime = lifetime
+    try:
+        lifetime.settimeout(5)
+        with lifetime.makefile("rb") as ready:
+            proc.media_pid = int(ready.readline(32))
+    except BaseException:
+        stop_process(proc)
+        raise
+    return proc
+
+
+def stop_process(proc):
+    proc.lifetime.close()
+    try:
+        proc.wait(timeout=12)
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
 
 
 @atexit.register
@@ -252,8 +299,8 @@ class Meetings:
         keys = self._new_keys()
         env = {**child_env(), "LIVEKIT_KEYS": f"{keys['key']}: {keys['secret']}"}
         with (self.dir / "livekit-server.log").open("ab") as log:
-            server = subprocess.Popen([self.livekit_bin, "--config", str(cfg)], stdout=log, stderr=log,
-                                      stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+            server = _start_child([self.livekit_bin, "--config", str(cfg)], stdout=log, stderr=log,
+                                  stdin=subprocess.DEVNULL, env=env)
         url = f"ws://{ip}:{port}"
         deadline = time.time() + 15
         sockets = set()
@@ -263,7 +310,7 @@ class Meetings:
                     raise RuntimeError(f"livekit-server exited {server.returncode}; see {self.dir / 'livekit-server.log'}")
                 try:
                     with socket.create_connection((ip, port), timeout=0.5):
-                        sockets = {s for s in self.listeners(server.pid) if s.startswith("UDP ") or s.endswith(" (LISTEN)")}
+                        sockets = {s for s in self.listeners(server.media_pid) if s.startswith("UDP ") or s.endswith(" (LISTEN)")}
                         if sockets == {f"TCP {ip}:{port} (LISTEN)", f"UDP {ip}:{udp_port}"}:
                             break
                 except OSError:
@@ -275,14 +322,14 @@ class Meetings:
             stop_process(server)
             raise
         state = {"mode": mode, "room": room, "url": url, "ip": ip, "port": port, "udp_port": udp_port,
-                 "owner": owner, "server_pid": server.pid, "started": time.time(), "bot_pid": None,
+                 "owner": owner, "server_pid": server.media_pid, "started": time.time(), "bot_pid": None,
                  "video_codec": video_codec}
         state["controller"] = _CONTROLLER
         if privacy == 'oss_prototyping':
             state['privacy'] = privacy
             if turbo_enabled is True:
                 state['turbo_epoch'] = secrets.token_hex(16)
-        _CHILDREN[server.pid] = server
+        _CHILDREN[server.media_pid] = server
         try:
             if bot:
                 state["bot_pid"] = self.start_bot(state, bot_args or [])
@@ -306,16 +353,16 @@ class Meetings:
                 "--bootstrap", "--url", state["url"], "--owner", state["owner"],
                 "--status-file", str(self.dir / "bot-status.json")] + extra
         with (self.dir / "bot.log").open("ab") as log:
-            proc = subprocess.Popen(args, stdout=log, stderr=log, stdin=subprocess.PIPE,
-                                    env=child_env(), cwd=self.dir.resolve(), start_new_session=True)
+            proc = _start_child(args, stdout=log, stderr=log, stdin=subprocess.PIPE,
+                                env=child_env(), cwd=self.dir.resolve())
         try:
             with proc.stdin as pipe:
                 pipe.write(payload)
         except BaseException:
             stop_process(proc)
             raise
-        _CHILDREN[proc.pid] = proc
-        return proc.pid
+        _CHILDREN[proc.media_pid] = proc
+        return proc.media_pid
 
     def invite(self, identity: str = "", role: str = "full", ttl_minutes: int = 120) -> Dict[str, Any]:
         state = self.state()
@@ -403,10 +450,12 @@ class Meetings:
         for key in ("bot_pid", "server_pid"):
             pid = state.get(key)
             proc = _CHILDREN.pop(pid, None) if state.get("controller") == _CONTROLLER else None
-            if proc is None or proc.poll() is not None:
+            if proc is None:
                 continue
+            running = proc.poll() is None
             stop_process(proc)
-            stopped.append(key.replace("_pid", ""))
+            if running:
+                stopped.append(key.replace("_pid", ""))
         return stopped
 
     def leave(self) -> Dict[str, Any]:
@@ -437,3 +486,7 @@ class Meetings:
         if state.get('privacy') == 'oss_prototyping':
             result['privacy'] = 'oss_prototyping'
         return result
+
+
+if __name__ == "__main__":
+    sys.exit(_supervise_child(int(sys.argv[1]), sys.argv[2:]))
