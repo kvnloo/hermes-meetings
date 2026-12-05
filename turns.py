@@ -6,6 +6,7 @@ import re
 import time
 
 from .guest_client import GuestHermes, GuestUnavailable
+from .mode_control import MODES
 
 try:
     from .notes.approvals import ApprovalConflict
@@ -22,12 +23,25 @@ def approve_command(text):
     return text.strip() in ("approve", "Approve", "approve.", "Approve.")
 
 
+# The whole utterance must be one of these (after an optional wake name and verb); a mention inside a longer
+# sentence never switches anything.
+LONG_PHRASES = {"paired brainstorming mode": "paired", "owner only mode": "owner",
+                "turn off paired mode": "owner", "disable paired mode": "owner",
+                "turn off listening mode": "owner", "disable listening mode": "owner"}
+# Short forms are easier to say by accident, so asked as a question they are not commands.
+SHORT_PHRASES = {"paired mode": "paired", "owner mode": "owner", "active mode": "owner",
+                 "listen mode": "listening", "listening mode": "listening", "brainstorm mode": "listening",
+                 "just listen": "listening"}
+
+
 def mode_command(text):
+    """'owner', 'paired', 'listening' or None. Callers must already know the speaker is the owner."""
     words = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
     words = re.sub(r"^(?:hey )?(?:z0|z zero|zero) ", "", words)
     words = re.sub(r"^(?:switch to|start|enable|back to|return to) ", "", words)
-    return {"paired brainstorming mode": "paired", "owner only mode": "owner",
-            "turn off paired mode": "owner", "disable paired mode": "owner"}.get(words)
+    if words in SHORT_PHRASES:
+        return None if text.rstrip().endswith("?") else SHORT_PHRASES[words]
+    return LONG_PHRASES.get(words)
 
 
 def addressed(text):
@@ -39,8 +53,9 @@ def addressed(text):
 COMMANDS = [f'{hey}{name}{verb}{phrase}'.split()
             for hey in ('', 'hey ') for name in ('', 'z0 ', 'z zero ', 'zero ')
             for verb in ('', 'switch to ', 'start ', 'enable ', 'back to ', 'return to ')
-            for phrase in ('paired brainstorming mode', 'owner only mode', 'turn off paired mode',
-                           'disable paired mode')]
+            for phrase in (*LONG_PHRASES, *SHORT_PHRASES)]
+# 'mode' covers every phrase but 'just listen', which the COMMANDS prefix check holds. 'listen' alone is too
+# common in ordinary owner speech to hold.
 HOLD_WORDS = {'approve', 'approved', 'approval', 'paired', 'mode'}
 EARLY_STEP = 48000  # bytes (0.5 s of 48 kHz s16 mono) between early-release looks at one utterance
 EARLY_LOOKS = 3
@@ -76,7 +91,7 @@ class Early:
 class Turns:
     def __init__(self, recognize, note, owner_voice, announce, counts, *, journal=None, meeting_id=None,
                  owner_ident=None, clock=time.time, fresh=APPROVE_FRESH_S, owner_stream=None, timing=None,
-                 guest_context=None):
+                 guest_context=None, on_mode_change=None):
         self.recognize, self.note, self.owner_voice, self.announce = recognize, note, owner_voice, announce
         # owner_stream(ident, sid, pcm) -> bool queues audio on the voice leg without waiting for it to play.
         # Without it every owner utterance is held to its end (the pre-M5 behaviour).
@@ -88,6 +103,7 @@ class Turns:
         self.owner_tracks = set()
         self.mode = 'owner'
         self.epoch = 0
+        self.on_mode_change = on_mode_change  # (mode, epoch, source) after every real change
         self.guest: GuestHermes | None = None
         self.guest_task = None
         self.asr = asyncio.Lock()
@@ -100,12 +116,47 @@ class Turns:
         else:
             self.owner_tracks.discard(sid)
         if not self.owner_tracks:
-            self.set_mode('owner')
+            self.set_mode('owner', source='owner_left')
 
-    def set_mode(self, mode):
-        if self.mode != mode:
-            self.mode = mode
-            self.epoch += 1
+    def set_mode(self, mode, *, source='local'):
+        """Change mode and report it. No authority check happens here: only owner-verified paths may call this."""
+        if mode not in MODES:
+            raise ValueError('unknown meeting mode')
+        if self.mode == mode:
+            return False
+        self.mode = mode
+        self.epoch += 1
+        if self.on_mode_change:
+            try:
+                self.on_mode_change(mode, self.epoch, source)
+            except Exception:
+                self.counts['mode_change_errors'] += 1
+        return True
+
+    def can_enter(self, mode):
+        return mode != 'paired' or bool(self.guest or self.guest_context)
+
+    def switch_mode(self, mode, *, source):
+        """An owner's switch (source 'voice', 'web' or 'remote' = the owner's voice leg), told to the room."""
+        if not self.can_enter(mode):
+            self.announce('Paired mode unavailable: no isolated guest host.')
+            return False
+        if self.set_mode(mode, source=source) or source == 'voice':
+            self.announce(self.mode_notice(mode))
+        return True
+
+    def mode_notice(self, mode):
+        if mode == 'owner':
+            return 'Owner-only mode.'
+        if mode == 'listening':
+            return 'Listening mode: z0 listens and captures notes. The owner can say “active mode” to switch back.'
+        if self.guest and self.guest_context:
+            return ('Paired brainstorming mode (guest lane + read-only z0live context; '
+                    'guests cannot approve or run owner actions).')
+        if self.guest_context:
+            return ('Paired brainstorming mode: z0live receives read-only guest context '
+                    '(guests cannot approve or run owner actions).')
+        return 'Paired brainstorming mode.'
 
     def submit(self, ident, owner, sid, pcm, start, end, epoch, wall_start=None, early=None):
         if len(self.pending) >= 16:
@@ -192,22 +243,8 @@ class Turns:
                 if self.journal is not None and approve_command(text):
                     approve = True  # consumed below, outside the ASR lock, never forwarded
                 command = mode_command(text)
-                if command:
-                    if command == 'paired' and not (self.guest or self.guest_context):
-                        self.announce('Paired mode unavailable: no isolated guest host.')
-                        return
-                    self.set_mode(command)
-                    if command == 'paired':
-                        if self.guest and self.guest_context:
-                            self.announce('Paired brainstorming mode (guest lane + read-only z0live context; '
-                                          'guests cannot approve or run owner actions).')
-                        elif self.guest_context:
-                            self.announce('Paired brainstorming mode: z0live receives read-only guest context '
-                                          '(guests cannot approve or run owner actions).')
-                        else:
-                            self.announce('Paired brainstorming mode.')
-                    else:
-                        self.announce('Owner-only mode.')
+                if command:  # a command is consumed here whether or not the mode is available
+                    self.switch_mode(command, source='voice')
                     return
             else:
                 if self.paired_context_allowed(epoch) and self.guest_context and not approve_command(text):

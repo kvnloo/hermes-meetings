@@ -104,6 +104,23 @@ class NotesStore:
             return db.execute("""INSERT INTO segments (meeting_id, event_id, speaker, text, start_ms, end_ms)
                 VALUES (?, ?, ?, ?, ?, ?) RETURNING id""", (meeting_id, event_id, *fields)).fetchone()[0]
 
+    def bind_owner(self, meeting_id, identity):
+        """Remember which speaker is the verified owner. The first binding of a meeting is permanent."""
+        _text(identity, 256)
+        with self._db(write=True) as db:
+            self._meeting(db, meeting_id)
+            db.execute("""CREATE TABLE IF NOT EXISTS meeting_owners (
+                meeting_id TEXT PRIMARY KEY REFERENCES meetings(id), identity TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO meeting_owners VALUES (?, ?)", (meeting_id, identity))
+
+    @staticmethod
+    def _owner(db, meeting_id):
+        """The bound owner identity, or '' (which matches no speaker, so nothing is treated as the owner's ask)."""
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_owners'").fetchone():
+            return ""
+        row = db.execute("SELECT identity FROM meeting_owners WHERE meeting_id = ?", (meeting_id,)).fetchone()
+        return row[0] if row else ""
+
     def record(self, meeting_id):
         """Read a snapshot of the private record. Never return this to a model or guest."""
         from .approvals import history
@@ -113,9 +130,10 @@ class NotesStore:
                 SELECT id, speaker, text, start_ms, end_ms FROM segments
                 WHERE meeting_id = ? ORDER BY start_ms, id""", (meeting_id,))]
             approvals = history(db, meeting_id)
+            owner = self._owner(db, meeting_id)
             if approvals:
                 record['approvals'] = approvals
-        record.update(extract(record["transcript"]))
+        record.update(extract(record["transcript"], owner=owner))
         return record
 
     def recall(self, query=None, *, limit=10):

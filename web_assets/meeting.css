@@ -14,6 +14,10 @@ button[aria-pressed="true"], #join { background: #ade6bf; color: #131614; }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, input:focus-visible { outline: 2px solid #ade6bf; outline-offset: 3px; }
 #notice { color: #ffd79e; }
+#mode-badge { display: inline-block; margin: 0 0 .8rem; padding: .2rem .8rem; border: 1px solid #ade6bf; border-radius: 1rem; font-weight: 600; color: #ade6bf; }
+#mode-badge[data-mode="paired"] { border-color: #ffd79e; color: #ffd79e; }
+#mode-badge[data-mode="listening"] { border-color: #a8d4ff; color: #a8d4ff; }
+#mode-controls { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; }
 #tracks { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); }
 #tracks figure { margin: 0; padding: .6rem; border: 1px solid #536257; border-radius: .6rem; overflow: hidden; }
 #tracks figcaption { padding: .3rem .2rem 0; overflow-wrap: anywhere; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { localToIso, isApprovalNudge, renderApproval } from './web_assets/meeting.mjs';
+import { botMode, localToIso, isApprovalNudge, renderApproval, renderMode } from './web_assets/meeting.mjs';
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; this.listeners = {}; }
@@ -67,4 +67,33 @@ test('done shows ids; empty envelope is handled', () => {
   assert.match(root.text(), /Exported: evt9/);
   renderApproval(doc, root, { request: null });
   assert.match(root.text(), /No approval request/);
+});
+
+test('the room mode is read only from the hermes-bot attributes', () => {
+  const attributes = { 'hermes.role': 'bot', 'hermes.mode': 'listening' };
+  assert.equal(botMode({ identity: 'hermes-bot', attributes }), 'listening');
+  assert.equal(botMode({ identity: 'guest-a', attributes }), null);
+  assert.equal(botMode({ identity: 'hermes-bot', attributes: { ...attributes, 'hermes.role': 'full' } }), null);
+  for (const mode of ['active', '', 'toString', undefined]) {
+    assert.equal(botMode({ identity: 'hermes-bot', attributes: { ...attributes, 'hermes.mode': mode } }), null);
+  }
+  assert.equal(botMode(undefined), null);
+});
+
+test('everyone sees the mode badge; only an owner with control sees the toggle', () => {
+  const element = (mode) => ({ hidden: true, textContent: '', dataset: { mode }, attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; } });
+  const badge = element();
+  const group = element();
+  const buttons = ['owner', 'paired', 'listening'].map(element);
+  for (const [mode, label] of [['owner', 'Owner'], ['paired', 'Paired'], ['listening', 'Listening']]) {
+    renderMode(badge, group, buttons, mode, true);
+    assert.deepEqual([badge.hidden, badge.textContent, badge.dataset.mode], [false, `Mode: ${label}`, mode]);
+    assert.equal(group.hidden, false);
+    assert.deepEqual(buttons.filter((b) => b.attributes['aria-pressed'] === 'true').map((b) => b.dataset.mode), [mode]);
+  }
+  renderMode(badge, group, buttons, 'listening', false);
+  assert.deepEqual([badge.hidden, group.hidden], [false, true]);
+  renderMode(badge, group, buttons, null, true);
+  assert.deepEqual([badge.hidden, badge.textContent, group.hidden], [true, '', true]);
 });

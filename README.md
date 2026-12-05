@@ -17,6 +17,20 @@ The bot can send short in-memory audio clips to an operator-run loopback STT ser
 
 For optional owner voice set `meetings_voice_url` to a trusted loopback adapter and configure `MEETINGS_VOICE_TOKEN` as a Hermes secret. Only the signed owner microphone is bridged to the adapter. An independently run adapter may send the owner's voice/context to its configured provider. Leave this setting empty for local-only operation. LiveKit Cloud is an integration surface for an embedding caller supplying keys through Hermes secret scope; it is not enabled by the tools or standalone browser CLI. If enabled by an embedding application, participant media goes to the caller's LiveKit Cloud project.
 
+## Room modes
+
+| hermes-meetings | z0live | Meaning in this room |
+|---|---|---|
+| `owner` | `active` | Default. Only the owner microphone reaches the voice leg. |
+| `listening` | `listening` | Brainstorm capture. Guest speech stays local context, as in `owner`. |
+| `paired` | `paired` | Guest lane and/or read-only guest context, when configured. |
+
+Only the signed owner changes mode. By voice (needs local STT), say one of these as a whole utterance: “listen mode”, “listening mode”, “brainstorm mode”, “just listen”, “active mode”, “owner mode”, “paired mode” (or the longer “paired brainstorming mode” forms). In the browser, the owner has an Owner/Paired/Listening toggle (`POST /api/mode` with `{"mode": ...}`: 200 applied, 400 invalid, 403 not the owner, 409 refused by the bot because the owner is not in the room or paired mode has no guest host, 503 no live bot). The browser service hands the request to the bot through a short-lived owner-only file in the state directory. Everyone sees the mode badge, which the bot publishes as its `hermes.mode` participant attribute. The mode returns to `owner` when the owner leaves.
+
+On the voice leg's `oai-events` channel the bot sends `session.mode.set` (`mode`, `epoch`) when the call starts and after each local change. It applies `session.mode.state` from z0live without echoing it, ignoring an `epoch` older than the last one it sent. `session.mode.note` (`text`, `note` or `content`) is saved to the notes store under the speaker `z0-note` and shown as one scrubbed chat line. The adapter must support these three messages.
+
+Notes records also list `ideas` (brainstorm proposals and takeaways) and `asks` (the owner's explicit “make a project for …”, “file an issue about …”, “add a task for …”). Both are data only: nothing runs them. Asks come only from the speaker the bot recorded as the meeting owner, so records without that binding have none.
+
 ## What runs and what it stores
 
 - Room tools run `livekit-server`, `lsof` and, for tailnet mode only, `tailscale ip -4`. The server starts a TCP signaling listener (7880) and UDP RTC listener (7882), restricted to loopback or one tailnet IPv4. A separately started browser process binds its configured private IP and port. The optional media bot connects to LiveKit and the explicitly configured loopback services. No service is installed at login; `meetings_leave` stops the LiveKit server and media bot it owns.
