@@ -123,9 +123,9 @@ function Inner({ room, transport, me, agent, cull, test }: AppProps) {
       peerId: agent.peerId, kind: "agent", name: agent.name, color: "#7a5af8", ownerPeerId: me.peerId,
       selection: [], headsDown: false, status,
     });
+    let lastStatus: Presence["status"] | undefined;
     agentPresence();
     const t = setInterval(() => agentPresence(lastStatus), 1500);
-    let lastStatus: Presence["status"] | undefined;
     const off = b.onMessage(async (m: AgentToPage) => {
       try {
         switch (m.type) {
