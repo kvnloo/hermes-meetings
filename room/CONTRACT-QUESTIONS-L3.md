@@ -76,3 +76,10 @@ conservative reading `room/bridge` implements. L1 (page), L2 (sync) and L5
     (RFC 5869 default); `roomId` = first 22 chars of base64url of 32 output bytes.
     L2 must use the same.
 21. There is no `shell` value for headless; the bridge uses `"own"`.
+
+## Not specified, so not built
+
+22. **`persist`.** §4 mentions an "optional bridge `persist` to disk" for the
+    host's snapshots, but §5 has no `persist` message. The bridge does not
+    persist anything. If L2 wants it, the contract needs the message (fields,
+    size limit, and where on disk).
