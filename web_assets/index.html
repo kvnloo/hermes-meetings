@@ -20,6 +20,10 @@
     <button type="button" data-mode="paired" aria-pressed="false">Paired</button>
     <button type="button" data-mode="listening" aria-pressed="false">Listening</button>
   </div>
+  <section id="candidates" aria-label="Raised hand" hidden>
+    <p id="candidate-badge" role="status" aria-live="polite"></p>
+    <ol id="candidate-list"></ol>
+  </section>
   <form id="entry" autocomplete="off">
     <label id="token-label">Private meeting token
       <input id="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="8192">

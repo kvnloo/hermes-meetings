@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { botMode, localToIso, isApprovalNudge, renderApproval, renderMode } from './web_assets/meeting.mjs';
+import { botMode, candidateGone, candidateOutcome, localToIso, isApprovalNudge, renderApproval, renderCandidates, renderMode } from './web_assets/meeting.mjs';
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; this.listeners = {}; }
@@ -96,4 +96,48 @@ test('everyone sees the mode badge; only an owner with control sees the toggle',
   assert.deepEqual([badge.hidden, group.hidden], [false, true]);
   renderMode(badge, group, buttons, null, true);
   assert.deepEqual([badge.hidden, badge.textContent, group.hidden], [true, '', true]);
+});
+
+test('ghost cards show inert previews with Accept and Dismiss; final, unknown and acted cards are hidden', () => {
+  const root = new Node('ol');
+  const badge = new Node('p');
+  const acts = [];
+  const cards = [
+    { id: 'c1', kind: 'answer', status: 'shown', preview: '<b>The bracket draft is ready.</b>' },
+    { id: 'c2', kind: 'ask', status: 'withheld', preview: 'add a task for the bracket draft review' },
+    { id: 'c3', kind: 'answer', status: 'accepted', preview: 'done' },
+    { id: 'c4', kind: 'lane', status: 'shown', preview: 'x' },
+    { id: 'c5', kind: 'ask', status: 'shown', preview: 'already acted' },
+    { kind: 'ask', status: 'shown', preview: 'no id' },
+  ];
+  const buttons = renderCandidates(doc, root, badge, cards, { hide: new Set(['c5']), onAct: (id, a) => acts.push([id, a]) });
+  assert.equal(badge.textContent, 'Hand raised · 2');
+  assert.deepEqual(buttons.map((b) => b.textContent), ['Accept', 'Dismiss', 'Accept', 'Dismiss']);
+  assert.match(root.text(), /<b>The bracket draft is ready.<\/b>/);
+  assert.ok(root.all().every((n) => n.tag !== 'b'));
+  assert.doesNotMatch(root.text(), /already acted|done|no id/);
+  buttons[0].listeners.click();
+  buttons[3].listeners.click();
+  assert.deepEqual(acts, [['c1', 'accept'], ['c2', 'dismiss']]);
+  assert.deepEqual(renderCandidates(doc, root, badge, null), []);
+  assert.equal(badge.textContent, '');
+  assert.equal(root.children.length, 0);
+});
+
+test('an accept or dismiss tells the owner what happened', () => {
+  assert.equal(candidateOutcome('accept', 200), 'Accepted.');
+  assert.equal(candidateOutcome('dismiss', 200), 'Dismissed.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:final'), 'That card is no longer pending.');
+  assert.equal(candidateOutcome('dismiss', 409, 'unknown'), 'That card is no longer pending.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:unspoken'), 'The voice could not say that yet. Try again.');
+  assert.equal(candidateOutcome('accept', 503), 'The meeting bot did not take that. Try again.');
+  assert.equal(candidateOutcome('accept', 409, 'owner-absent'), 'Join the meeting as the owner, then try again.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:epoch'), 'The meeting bot did not take that. Try again.');
+  // only a settled or vanished card leaves the page; a refusal that leaves it pending keeps it visible
+  for (const [status, error] of [[200, ''], [409, 'unknown'], [409, 'refused:final'], [409, 'refused:unknown']])
+    assert.equal(candidateGone(status, error), true, `${status} ${error}`);
+  for (const [status, error] of [[409, 'owner-absent'], [409, 'refused:epoch'], [409, 'refused:unspoken'],
+    [409, 'voice-unavailable'], [503, ''], [0, '']])
+    assert.equal(candidateGone(status, error), false, `${status} ${error}`);
+  assert.equal(candidateOutcome('accept', 0), 'The meeting bot did not take that. Try again.');
 });
