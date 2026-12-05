@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { botMode, localToIso, isApprovalNudge, renderApproval, renderCandidates, renderMode } from './web_assets/meeting.mjs';
+import { botMode, candidateOutcome, localToIso, isApprovalNudge, renderApproval, renderCandidates, renderMode } from './web_assets/meeting.mjs';
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; this.listeners = {}; }
@@ -122,4 +122,14 @@ test('ghost cards show inert previews with Accept and Dismiss; final, unknown an
   assert.deepEqual(renderCandidates(doc, root, badge, null), []);
   assert.equal(badge.textContent, '');
   assert.equal(root.children.length, 0);
+});
+
+test('an accept or dismiss tells the owner what happened', () => {
+  assert.equal(candidateOutcome('accept', 200), 'Accepted.');
+  assert.equal(candidateOutcome('dismiss', 200), 'Dismissed.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:final'), 'That card is no longer pending.');
+  assert.equal(candidateOutcome('dismiss', 409, 'unknown'), 'That card is no longer pending.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:unspoken'), 'The voice could not say that yet. Try again.');
+  assert.equal(candidateOutcome('accept', 503), 'The meeting bot did not take that.');
+  assert.equal(candidateOutcome('accept', 0), 'The meeting bot did not take that.');
 });

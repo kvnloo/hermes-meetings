@@ -23,6 +23,8 @@ from urllib.parse import urlencode, urlsplit
 from .mode_control import CANDIDATE_ACTIONS, MODES, BotModes, ModeRefused, ModeUnavailable, is_candidate_id
 from .server import Meetings, TAILNET, mint, tailnet_ip
 
+CANDIDATE_ERROR = re.compile(r'[a-z][a-z:-]{0,30}')  # a bot reason shown to the owner's page
+
 ASSETS = Path(__file__).with_name('web_assets')
 SDK = 'livekit-client-2.18.5.umd.js'
 SDK_SHA256 = '4d3190de3ff59244a0aa11a8389f576bc49ab3908c81047ebd9113ce89fd20f2'
@@ -402,8 +404,13 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
             raise web.HTTPBadRequest() from None
         try:
             await modes.act(data['id'], data['action'])
-        except ModeRefused:
-            raise web.HTTPConflict() from None
+        except ModeRefused as exc:
+            why = str(exc)
+            if why in ('no-answer', 'voice-unavailable'):
+                raise web.HTTPServiceUnavailable() from None
+            # the card is no longer pending (or z0live refused the act): say why, in the bot's own short words
+            raise web.HTTPConflict(text=json.dumps({'error': why if CANDIDATE_ERROR.fullmatch(why) else 'refused'}),
+                                   content_type='application/json') from None
         except (ModeUnavailable, OSError):
             raise web.HTTPServiceUnavailable() from None
         return web.json_response({'id': data['id'], 'action': data['action']})

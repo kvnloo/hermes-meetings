@@ -137,7 +137,7 @@ class BotModes:
             return mode
 
     async def act(self, candidate, action):
-        """Accept or dismiss one ghost card; return once the bot has sent it to z0live."""
+        """Accept or dismiss one ghost card; return once z0live has confirmed it (ModeRefused carries why not)."""
         async with self.candidate_lock:
             rid = await asyncio.to_thread(write_candidate_request, self.directory, candidate, action,
                                           await self._bot())

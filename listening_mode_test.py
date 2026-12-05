@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from . import bot as bot_module
 from .bot import NOTE_SPEAKER, Bot, VoiceLeg, parse_args
 from .mode_control import (CANDIDATE_FILE, MODES, REQUEST_FILE, BotModes, read_candidate_request, read_request,
                            write_candidate_request, write_request)
@@ -566,6 +567,45 @@ class CandidateBotTests(BotRig):
         self.bot.write_status()
         self.assertEqual(json.loads((self.dir / "bot-status.json").read_text())["candidates"], [])
 
+    async def test_an_update_keeps_the_card_where_z0live_made_it(self):
+        self.card(**candidate("c1", status="withheld"))
+        self.card(**candidate("c2"))
+        self.card(**candidate("c1", status="shown"))
+        self.assertEqual([c["id"] for c in self.bot.pending_candidates()], ["c1", "c2"])
+        await self.settle()
+
+    async def test_refusals_drop_mark_or_keep_the_card(self):
+        for cid in ("c1", "c2", "c3"):
+            self.card(**candidate(cid))
+        self.card(**{"id": "c1", "status": "unknown", "refused": "unknown", "ts": 1})  # z0live has no such card
+        self.card(**candidate("c2", status="dismissed", refused="final"))  # settled from another tab
+        self.card(**candidate("c3", refused="epoch"))  # still pending
+        self.assertEqual([(c["id"], c["status"]) for c in self.bot.pending_candidates()], [("c3", "shown")])
+        self.assertNotIn("c1", self.bot.candidates)
+        self.assertEqual(self.bot.candidates["c2"]["status"], "dismissed")
+        self.assertEqual({k: v for k, v in self.bot.counts.items() if k.startswith("candidate_refused:")},
+                         {"candidate_refused:unknown": 1, "candidate_refused:final": 1, "candidate_refused:epoch": 1})
+        self.card(**{"id": "c3", "status": "unknown"})  # "unknown" only with a refusal
+        self.card(**candidate("c3", refused="Not A Reason"))
+        self.assertEqual(self.bot.counts["voice_candidate_ignored"], 2)
+        await self.settle()
+        logged = self.bot.notes.record(self.bot.meeting_id)["candidates"]
+        self.assertEqual([x["status"] for x in logged], ["shown", "shown", "shown"])  # refusals are not transitions
+
+    async def test_a_closed_or_new_call_has_no_cards(self):
+        self.card(**candidate())
+        self.leg.closed = True
+        self.assertEqual(self.bot.pending_candidates(), [])
+        self.leg.closed = False
+        self.assertEqual(len(self.bot.pending_candidates()), 1)
+        self.bot.http = None
+        with patch.object(VoiceLeg, "start", lambda leg, http: asyncio.sleep(0)):
+            await self.bot.open_voice()
+        self.assertIsNot(self.bot.voice, self.leg)
+        self.assertEqual(self.bot.candidates, {})
+        self.assertEqual(self.bot.pending_candidates(), [])
+        await self.settle()
+
     async def test_foreign_malformed_and_final_cards_are_ignored(self):
         self.card(**candidate(status="accepted"))
         self.card(**candidate(status="shown"))  # final stays final
@@ -586,6 +626,32 @@ class CandidateEndpointTests(GatewayRig):
         await super().asyncSetUp()
         self.card(**candidate())
         self.bot.write_status()
+        self.reply = self.z0live_reply
+        rig = self
+
+        class Z0live(FakeChannel):
+            """Answers each act a moment later, as z0live does over the data channel."""
+            def send(self, raw):
+                super().send(raw)
+                event = json.loads(raw)
+                answer = rig.reply(event)
+                if answer:
+                    asyncio.get_running_loop().call_soon(lambda: rig.card(**answer))
+
+        self.channel = self.leg.dc = Z0live()
+
+    def z0live_reply(self, act):
+        """z0live's book: the first act on a pending card settles it; any later act is refused as final."""
+        card = self.bot.candidates.get(act["id"])
+        done = {"accept": "accepted", "dismiss": "dismissed"}[act["action"]]
+        if not card:
+            return {"id": act["id"], "status": "unknown", "refused": "unknown", "ts": 1}
+        settled = getattr(self, "settled", {})
+        self.settled = settled
+        if act["id"] in settled:
+            return candidate(act["id"], status=settled[act["id"]], kind=card["kind"], refused="final")
+        settled[act["id"]] = done
+        return candidate(act["id"], status=done, kind=card["kind"], preview="")
 
     async def act(self, body, bearer=None):
         return await self.client.post("/api/candidate", headers=self.headers(bearer), json=body)
@@ -602,8 +668,7 @@ class CandidateEndpointTests(GatewayRig):
         self.assertEqual((response.status, await response.json()), (200, {"id": "c0a1b2c3d4e5f", "action": "accept"}))
         self.assertEqual(self.acts(), [{"type": "session.mode.candidate.act", "id": "c0a1b2c3d4e5f",
                                         "action": "accept", "epoch": 2}])
-        self.card(**candidate(status="accepted"))  # z0live's answer
-        self.bot.write_status()
+        self.assertEqual(self.bot.candidates["c0a1b2c3d4e5f"]["status"], "accepted")  # z0live's answer came first
         listed = await (await self.client.get("/api/candidate", headers=self.headers(token("owner")))).json()
         self.assertEqual(listed["candidates"], [])
         self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
@@ -640,13 +705,47 @@ class CandidateEndpointTests(GatewayRig):
             self.assertEqual((await self.act(body, token("owner"))).status, 400, body)
         self.assertEqual((await self.act({"id": "c-unknown", "action": "accept"}, token("owner"))).status, 409)
         self.channel.readyState = "closed"
-        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
+        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 503)
         self.channel.readyState = "open"
         self.bot.room.remote_participants.clear()
         self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
         self.alive = False
         self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 503)
         self.assertEqual(self.acts(), [])
+        await self.settle()
+
+    async def test_a_refused_act_fails_with_the_reason_and_updates_the_card(self):
+        self.reply = lambda act: candidate(act["id"], refused="unspoken")
+        response = await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))
+        self.assertEqual((response.status, await response.json()), (409, {"error": "refused:unspoken"}))
+        self.assertEqual([c["status"] for c in self.bot.pending_candidates()], ["shown"])  # still pending
+        self.reply = lambda act: {"id": act["id"], "status": "unknown", "refused": "unknown", "ts": 1}
+        response = await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))
+        self.assertEqual((response.status, await response.json()), (409, {"error": "refused:unknown"}))
+        self.assertEqual(self.bot.pending_candidates(), [])  # z0live forgot it: dropped
+        self.assertEqual(self.bot.counts["candidate_request:refused:unknown"], 1)
+        await self.settle()
+
+    async def test_no_answer_from_z0live_is_unavailable_not_ok(self):
+        self.reply = lambda act: None
+        with patch.object(bot_module, "CANDIDATE_ANSWER_S", 0.1):
+            response = await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))
+        self.assertEqual(response.status, 503)
+        self.assertEqual(self.bot.counts["candidate_request:no-answer"], 1)
+        self.assertEqual([c["status"] for c in self.bot.pending_candidates()], ["shown"])
+        await self.settle()
+
+    async def test_two_tabs_accept_and_dismiss_one_card(self):
+        first, second = await asyncio.gather(self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner")),
+                                             self.act({"id": "c0a1b2c3d4e5f", "action": "dismiss"}, token("owner")))
+        self.assertEqual(sorted([first.status, second.status]), [200, 409])
+        self.assertEqual(len(self.acts()), 1)  # the bot never sends the second act
+        self.assertEqual(self.bot.pending_candidates(), [])
+        # a stale tab that still sends it after the bot forgot the call's book
+        self.bot.candidates["c0a1b2c3d4e5f"]["status"] = "shown"
+        response = await self.act({"id": "c0a1b2c3d4e5f", "action": "dismiss"}, token("owner"))
+        self.assertEqual((response.status, await response.json()), (409, {"error": "refused:final"}))
+        self.assertIn(self.bot.candidates["c0a1b2c3d4e5f"]["status"], ("accepted", "dismissed"))
         await self.settle()
 
     async def test_candidate_request_file_is_private_fresh_and_well_formed(self):

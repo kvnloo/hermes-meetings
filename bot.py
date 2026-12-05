@@ -29,8 +29,10 @@ Room mode on the owner's 'oai-events' channel (the repos name one mode different
   z0live -> bot   {"type": "session.mode.candidate", "status": "shown"|"withheld"|"accepted"|"dismissed", "id": <str>,
                    "kind": "answer"|"ask", "preview": <str>, "request": <str>, "epoch": <int>, "ts": <unix s>}
                       a ghost card: kept for the owner's browser only (status file -> /api/candidate), never in chat
+  z0live -> bot   the same with "refused": <why> (and "status": "unknown" for a card z0live does not have)
+                      an act was refused: the browser request fails with the reason; the card is updated or dropped
   bot -> z0live   {"type": "session.mode.candidate.act", "id": <str>, "action": "accept"|"dismiss", "epoch": <int>}
-                      only for a browser request the gateway proved came from the owner
+                      only for a browser request the gateway proved came from the owner; "epoch" is the card's own
 """
 from __future__ import annotations
 
@@ -88,6 +90,9 @@ CANDIDATE_STATUSES = ("shown", "withheld", "accepted", "dismissed")
 CANDIDATE_FINAL = ("accepted", "dismissed")
 CANDIDATE_KINDS = ("answer", "ask")
 CANDIDATE_MEMORY, CANDIDATE_PREVIEW_MAX, CANDIDATE_REQUEST_MAX = 32, 280, 300
+CANDIDATE_DONE = {"accept": "accepted", "dismiss": "dismissed"}
+CANDIDATE_ANSWER_S = 2.5  # how long an act waits for z0live's transition (the gateway gives up at 3 s)
+CANDIDATE_REFUSAL = re.compile(r"[a-z][a-z-]{0,19}")
 
 
 def one_line(text: str) -> str:
@@ -432,6 +437,7 @@ class Bot:
         # Ghost cards from z0live (id -> scrubbed card), the owner's browser only; requests arrive like mode requests.
         self.candidates: dict[str, dict] = {}
         self.candidate_request, self.candidate_result = "", None
+        self.candidate_wait: dict | None = None  # the act sent to z0live, until its transition or refusal comes back
         self.candidate_logging = asyncio.Lock()
         self.mode_publishing = asyncio.Lock()
         self.hold = int(max(0.0, getattr(a, "owner_hold_s", 0.0)) * SR) * 2  # bytes; 0 = never release early
@@ -536,6 +542,8 @@ class Bot:
             try:
                 self.apply_mode_request()
                 self.apply_candidate_request()
+                if self.candidate_wait and time.monotonic() > self.candidate_wait["deadline"]:
+                    self.settle_candidate_request("no-answer")
             except OSError as exc:
                 log("mode.request_failed", error=type(exc).__name__)
             try:
@@ -545,11 +553,18 @@ class Bot:
 
     # -- ghost cards ---------------------------------------------------------------------------------------------
     def capture_candidate(self, leg, event):
-        """A ghost card's transition from z0live. Kept for the owner's browser and counted; never in room chat."""
-        cid, status, kind, epoch = (event.get(k) for k in ("id", "status", "kind", "epoch"))
-        old = self.candidates.get(cid) if isinstance(cid, str) else None
+        """A ghost card's transition from z0live, or its answer to a refused act. Kept for the owner's browser and
+        counted; never in room chat. Cards keep the order z0live made them in (an update never moves one)."""
+        cid, status, kind, epoch, refused = (event.get(k) for k in ("id", "status", "kind", "epoch", "refused"))
         if (leg.closed or leg is not self.voice or not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid)
-                or status not in CANDIDATE_STATUSES or kind not in CANDIDATE_KINDS
+                or (refused is not None and not (isinstance(refused, str) and CANDIDATE_REFUSAL.fullmatch(refused)))):
+            self.counts["voice_candidate_ignored"] += 1
+            return
+        if refused:
+            self.refused_candidate(cid, status, kind, refused)
+            return
+        old = self.candidates.get(cid)
+        if (status not in CANDIDATE_STATUSES or kind not in CANDIDATE_KINDS
                 or (epoch is not None and type(epoch) is not int)
                 or (old and (old["status"] in CANDIDATE_FINAL or old["kind"] != kind))):
             self.counts["voice_candidate_ignored"] += 1
@@ -562,14 +577,33 @@ class Bot:
                 "t": round(time.time(), 3)}
         if old and not card["preview"]:
             card["preview"], card["request"] = old["preview"], old["request"]
-        self.candidates.pop(cid, None)
-        self.candidates[cid] = card
+        self.candidates[cid] = card  # in place when known: the same order as z0live's book
         while len(self.candidates) > CANDIDATE_MEMORY:
             self.candidates.pop(next(iter(self.candidates)))
         self.counts["candidate:" + status] += 1
         log("candidate", id=cid, status=status, kind=kind)
         if self.notes:
             self.spawn(self.save_candidate(cid, status, kind, int((time.monotonic() - self.clock) * 1000)))
+        wait = self.candidate_wait
+        if wait and wait["cid"] == cid and status in CANDIDATE_FINAL:
+            self.settle_candidate_request("" if status == CANDIDATE_DONE[wait["action"]] else "refused:final")
+        elif status in CANDIDATE_FINAL:
+            self.write_status()  # another act settled it: the owner's page drops it on its next poll
+
+    def refused_candidate(self, cid, status, kind, why):
+        """z0live refused an act: drop a card it does not have, take a final status it reports, keep a pending one."""
+        self.counts["candidate_refused:" + why] += 1
+        log("candidate.refused", id=cid, reason=why)
+        card = self.candidates.get(cid)
+        if status == "unknown":
+            self.candidates.pop(cid, None)
+        elif card and status in CANDIDATE_STATUSES and kind == card["kind"] and card["status"] not in CANDIDATE_FINAL:
+            card["status"] = status
+        wait = self.candidate_wait
+        if wait and wait["cid"] == cid:
+            self.settle_candidate_request("refused:" + why)
+        else:
+            self.write_status()
 
     async def save_candidate(self, cid, status, kind, at):
         try:
@@ -581,29 +615,41 @@ class Bot:
             log("notes.candidate_failed", error=type(exc).__name__)
 
     def pending_candidates(self):
-        if not self.voice:  # no z0live call: nothing can be accepted
+        if not self.voice or self.voice.closed:  # no live z0live call: nothing can be accepted
             return []
         return [{k: c[k] for k in ("id", "kind", "status", "preview", "request", "epoch", "t")}
                 for c in self.candidates.values() if c["status"] not in CANDIDATE_FINAL]
 
     def apply_candidate_request(self):
         """Apply one browser accept/dismiss. The gateway verified the owner's token; the owner must be in the room,
-        the card pending and the z0live leg open. z0live answers with the card's accepted/dismissed transition."""
-        if not self.a.status_file:
+        the card pending and the z0live leg open. The request succeeds only once z0live answers with the card's
+        accepted/dismissed transition; a refusal or no answer within CANDIDATE_ANSWER_S fails it."""
+        if not self.a.status_file or self.candidate_wait:
             return
         req = read_candidate_request(Path(self.a.status_file).parent)
         if not req or req["bot"] != self.instance or req["id"] == self.candidate_request:
             return
         self.candidate_request = req["id"]
         card = self.candidates.get(req["candidate"])
-        error = ""
         if not self.owner_present():
-            error = "owner-absent"
+            self.settle_candidate_request("owner-absent", req["id"])
         elif not card or card["status"] in CANDIDATE_FINAL:
-            error = "unknown"
-        elif not self.voice or not self.voice.send_candidate_act(card["id"], req["action"], card["epoch"]):
-            error = "voice-unavailable"
-        self.candidate_result = {"id": req["id"], "ok": not error, "error": error}
+            self.settle_candidate_request("unknown", req["id"])
+        else:
+            # waiting before sending: z0live may answer before send returns
+            self.candidate_wait = {"rid": req["id"], "cid": card["id"], "action": req["action"],
+                                   "deadline": time.monotonic() + CANDIDATE_ANSWER_S}
+            if not self.voice or not self.voice.send_candidate_act(card["id"], req["action"], card["epoch"]):
+                if self.candidate_wait and self.candidate_wait["rid"] == req["id"]:
+                    self.settle_candidate_request("voice-unavailable")
+
+    def settle_candidate_request(self, error: str, rid: str = ""):
+        """Answer the gateway's pending accept/dismiss: ok, or why not."""
+        if not rid:
+            rid, self.candidate_wait = (self.candidate_wait or {}).get("rid", ""), None
+        if not rid:
+            return
+        self.candidate_result = {"id": rid, "ok": not error, "error": error}
         self.counts["candidate_request:" + (error or "ok")] += 1
         self.write_status()
 
@@ -739,6 +785,8 @@ class Bot:
         leg = VoiceLeg(self, self.voice_url, bearer)
         self.voice = leg
         self.candidates.clear()  # a new z0live call: the old call's ghost cards cannot be acted on
+        if self.candidate_wait:
+            self.settle_candidate_request("voice-unavailable")
         try:
             await leg.start(self.http)
             self.voice_err = ""

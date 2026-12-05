@@ -92,6 +92,14 @@ export function renderCandidates(doc, root, badge, candidates, { onAct, hide } =
   return buttons;
 }
 
+// What the owner is told after Accept/Dismiss: the HTTP status and, on a 409, the bot's short reason.
+export function candidateOutcome(action, status, error = '') {
+  if (status === 200) return action === 'accept' ? 'Accepted.' : 'Dismissed.';
+  if (status === 409 && error === 'refused:unspoken') return 'The voice could not say that yet. Try again.';
+  if (status === 409) return 'That card is no longer pending.';
+  return 'The meeting bot did not take that.';
+}
+
 const STATUS = { pending: 'Waiting for your approval', processing: 'Approved · creating cards and event…',
   done: 'Done', partial: 'Partly done — some effects are not verified', failed: 'Failed' };
 
@@ -436,10 +444,12 @@ function run() {
       const response = await fetch('/api/candidate', { method: 'POST',
         headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, action }), cache: 'no-store', redirect: 'error', credentials: 'omit' });
-      if (!response.ok) throw new Error(`candidate ${response.status}`);
-      session.acted.add(id);
+      let error = '';
+      if (response.status === 409) error = String((await response.json().catch(() => ({}))).error ?? '');
+      if (response.ok || (response.status === 409 && error !== 'refused:unspoken')) session.acted.add(id);
+      if (active === session) notice.textContent = candidateOutcome(action, response.status, error);
     } catch {
-      if (active === session) notice.textContent = 'The meeting bot did not take that.';
+      if (active === session) notice.textContent = candidateOutcome(action, 0);
     } finally {
       session.candidateSending = false;
       void refreshCandidates(session);
