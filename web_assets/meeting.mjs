@@ -93,11 +93,20 @@ export function renderCandidates(doc, root, badge, candidates, { onAct, hide } =
 }
 
 // What the owner is told after Accept/Dismiss: the HTTP status and, on a 409, the bot's short reason.
+const CANDIDATE_GONE = new Set(['unknown', 'refused:final', 'refused:unknown']);
+
+// True when the card is settled or gone for good, so the page stops showing it. Any other refusal (owner not in
+// the room yet, a stale epoch, the voice not ready) leaves it pending in the bot and in z0live: keep it visible.
+export function candidateGone(status, error = '') {
+  return status === 200 || (status === 409 && CANDIDATE_GONE.has(error));
+}
+
 export function candidateOutcome(action, status, error = '') {
   if (status === 200) return action === 'accept' ? 'Accepted.' : 'Dismissed.';
   if (status === 409 && error === 'refused:unspoken') return 'The voice could not say that yet. Try again.';
-  if (status === 409) return 'That card is no longer pending.';
-  return 'The meeting bot did not take that.';
+  if (status === 409 && error === 'owner-absent') return 'Join the meeting as the owner, then try again.';
+  if (candidateGone(status, error)) return 'That card is no longer pending.';
+  return 'The meeting bot did not take that. Try again.';
 }
 
 const STATUS = { pending: 'Waiting for your approval', processing: 'Approved · creating cards and event…',
@@ -446,7 +455,7 @@ function run() {
         body: JSON.stringify({ id, action }), cache: 'no-store', redirect: 'error', credentials: 'omit' });
       let error = '';
       if (response.status === 409) error = String((await response.json().catch(() => ({}))).error ?? '');
-      if (response.ok || (response.status === 409 && error !== 'refused:unspoken')) session.acted.add(id);
+      if (candidateGone(response.status, error)) session.acted.add(id);
       if (active === session) notice.textContent = candidateOutcome(action, response.status, error);
     } catch {
       if (active === session) notice.textContent = candidateOutcome(action, 0);

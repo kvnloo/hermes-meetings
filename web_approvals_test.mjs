@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { botMode, candidateOutcome, localToIso, isApprovalNudge, renderApproval, renderCandidates, renderMode } from './web_assets/meeting.mjs';
+import { botMode, candidateGone, candidateOutcome, localToIso, isApprovalNudge, renderApproval, renderCandidates, renderMode } from './web_assets/meeting.mjs';
 
 class Node {
   constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; this.listeners = {}; }
@@ -130,6 +130,14 @@ test('an accept or dismiss tells the owner what happened', () => {
   assert.equal(candidateOutcome('accept', 409, 'refused:final'), 'That card is no longer pending.');
   assert.equal(candidateOutcome('dismiss', 409, 'unknown'), 'That card is no longer pending.');
   assert.equal(candidateOutcome('accept', 409, 'refused:unspoken'), 'The voice could not say that yet. Try again.');
-  assert.equal(candidateOutcome('accept', 503), 'The meeting bot did not take that.');
-  assert.equal(candidateOutcome('accept', 0), 'The meeting bot did not take that.');
+  assert.equal(candidateOutcome('accept', 503), 'The meeting bot did not take that. Try again.');
+  assert.equal(candidateOutcome('accept', 409, 'owner-absent'), 'Join the meeting as the owner, then try again.');
+  assert.equal(candidateOutcome('accept', 409, 'refused:epoch'), 'The meeting bot did not take that. Try again.');
+  // only a settled or vanished card leaves the page; a refusal that leaves it pending keeps it visible
+  for (const [status, error] of [[200, ''], [409, 'unknown'], [409, 'refused:final'], [409, 'refused:unknown']])
+    assert.equal(candidateGone(status, error), true, `${status} ${error}`);
+  for (const [status, error] of [[409, 'owner-absent'], [409, 'refused:epoch'], [409, 'refused:unspoken'],
+    [409, 'voice-unavailable'], [503, ''], [0, '']])
+    assert.equal(candidateGone(status, error), false, `${status} ${error}`);
+  assert.equal(candidateOutcome('accept', 0), 'The meeting bot did not take that. Try again.');
 });

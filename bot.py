@@ -91,8 +91,19 @@ CANDIDATE_FINAL = ("accepted", "dismissed")
 CANDIDATE_KINDS = ("answer", "ask")
 CANDIDATE_MEMORY, CANDIDATE_PREVIEW_MAX, CANDIDATE_REQUEST_MAX = 32, 280, 300
 CANDIDATE_DONE = {"accept": "accepted", "dismiss": "dismissed"}
-CANDIDATE_ANSWER_S = 2.5  # how long an act waits for z0live's transition (the gateway gives up at 3 s)
+CANDIDATE_ANSWER_S = 2.0  # how long an act waits for z0live's transition, counted from when the gateway wrote
+#   the request (the gateway gives up at 3 s; this leaves room for the 0.2 s poll and event-loop lag)
 CANDIDATE_REFUSAL = re.compile(r"[a-z][a-z-]{0,19}")
+
+
+def candidate_wait_s(requested_at, now) -> float:
+    """Seconds left to wait for z0live, measured from the gateway's request time (wall clock), never more than
+    CANDIDATE_ANSWER_S: a request picked up late must not outlive the gateway's own 3 s wait."""
+    try:
+        left = float(requested_at) + CANDIDATE_ANSWER_S - now
+    except (TypeError, ValueError):
+        return 0.0
+    return max(0.0, min(CANDIDATE_ANSWER_S, left))
 
 
 def one_line(text: str) -> str:
@@ -638,7 +649,7 @@ class Bot:
         else:
             # waiting before sending: z0live may answer before send returns
             self.candidate_wait = {"rid": req["id"], "cid": card["id"], "action": req["action"],
-                                   "deadline": time.monotonic() + CANDIDATE_ANSWER_S}
+                                   "deadline": time.monotonic() + candidate_wait_s(req["t"], time.time())}
             if not self.voice or not self.voice.send_candidate_act(card["id"], req["action"], card["epoch"]):
                 if self.candidate_wait and self.candidate_wait["rid"] == req["id"]:
                     self.settle_candidate_request("voice-unavailable")

@@ -619,6 +619,20 @@ class CandidateBotTests(BotRig):
         await self.settle()
 
 
+class CandidateWaitTests(unittest.TestCase):
+    """The bot's wait for z0live counts from the gateway's request time, so it always ends before the gateway's."""
+
+    def test_wait_is_measured_from_the_request_and_never_outlives_the_gateway(self):
+        wait = bot_module.candidate_wait_s
+        self.assertEqual(wait(100.0, 100.0), bot_module.CANDIDATE_ANSWER_S)
+        self.assertAlmostEqual(wait(100.0, 101.5), bot_module.CANDIDATE_ANSWER_S - 1.5)
+        self.assertEqual(wait(100.0, 103.0), 0.0)  # picked up after the gateway gave up: no wait at all
+        self.assertEqual(wait(100.0, 90.0), bot_module.CANDIDATE_ANSWER_S)  # clock skew never extends it
+        self.assertEqual(wait("x", 100.0), 0.0)
+        from .mode_control import REQUEST_FRESH_S
+        self.assertLessEqual(bot_module.CANDIDATE_ANSWER_S + 0.2 + 0.5, REQUEST_FRESH_S)  # poll + loop-lag margin
+
+
 class CandidateEndpointTests(GatewayRig):
     """Owner browser -> POST /api/candidate -> request file -> bot -> session.mode.candidate.act on the z0live leg."""
 
