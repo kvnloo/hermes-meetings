@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit
 
+from .mode_control import MODES, BotModes, ModeRefused, ModeUnavailable
 from .server import Meetings, TAILNET, mint, tailnet_ip
 
 ASSETS = Path(__file__).with_name('web_assets')
@@ -181,8 +182,10 @@ def _loopback_key():
 
 def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = None, notes_store=None,
                current_meeting=None, destinations=None, public_guest=False, loopback=False,
-               turbo_product=None, live_turbo_room=None):
-    """Build one dedicated aiohttp app. Optional notes(claims) returns owner-only JSON."""
+               turbo_product=None, live_turbo_room=None, modes=None):
+    """Build one dedicated aiohttp app. Optional notes(claims) returns owner-only JSON.
+
+    Optional modes has current() -> mode or None, and async set(mode) -> applied mode (see mode_control.BotModes)."""
     import aiohttp
     from aiohttp import web
     from yarl import URL
@@ -195,7 +198,7 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     if turbo_product is not None and type(turbo_product) is not Product:
         raise ValueError('Expected a typed Turbo fixture product.')
     turbo = RoomTurbo(epoch, turbo_product, live_turbo_room or (lambda: False)) if epoch else None
-    if public_guest and any(x is not None for x in (notes, notes_store, current_meeting, destinations)):
+    if public_guest and any(x is not None for x in (notes, notes_store, current_meeting, destinations, modes)):
         raise ValueError('owner resources cannot be configured on the guest service')
     journal = Journal(notes_store) if notes_store and current_meeting and destinations else None
     if loopback and public_guest:
@@ -341,7 +344,38 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
             disclosure = turbo.state()
             disclosure.pop('turns')
             result['turbo'] = disclosure
+        if modes is not None:
+            mode = await asyncio.to_thread(modes.current)
+            if mode:
+                result['mode'] = mode
+            if role == 'owner':
+                result['modeControl'] = True
         return web.json_response(result)
+
+    async def set_mode(request):
+        try:
+            claims, _ = authorize(request)
+        except web.HTTPUnauthorized:  # every caller who is not the proven owner gets the same refusal
+            raise web.HTTPForbidden() from None
+        if public_guest or claims['attributes']['hermes.role'] != 'owner':
+            raise web.HTTPForbidden()
+        if modes is None:
+            raise web.HTTPNotFound()
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data = await request.json()
+            if not isinstance(data, dict) or set(data) != {'mode'} or data['mode'] not in MODES:
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest() from None
+        try:
+            mode = await modes.set(data['mode'])
+        except ModeRefused:
+            raise web.HTTPConflict() from None
+        except (ModeUnavailable, OSError):
+            raise web.HTTPServiceUnavailable() from None
+        return web.json_response({'mode': mode})
 
     async def turbo_route(request):
         assert turbo is not None
@@ -491,6 +525,7 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
     for path in static:
         app.router.add_get(path, asset)
     app.router.add_get('/api/session', session_info, allow_head=False)
+    app.router.add_post('/api/mode', set_mode)
     if turbo is not None:
         app.router.add_get('/api/turbo', turbo_route, allow_head=False)
         for path in ('/api/turbo', '/api/turbo/consent', '/api/turbo/cancel-deep'):
@@ -641,7 +676,8 @@ async def _run(args, cloud_secrets=None):
         from .notes.destinations import Destinations
         destinations = Destinations(export_dir=Path(args.export_dir).absolute())
 
-    def current_meeting():
+    def live_status():
+        """The status of this room's running bot, or None when it is absent or stale."""
         try:
             status_file = meeting.dir / 'bot-status.json'
             stamp = status_file.stat().st_mtime
@@ -649,21 +685,24 @@ async def _run(args, cloud_secrets=None):
             if args.cloud_room and (status.get('room') != state['room'] or status['t'] - status['uptime_s'] < state['started'] - 1):
                 return None
             if stamp >= state['started'] and 0 <= time.time() - status['t'] <= 5 and status['owner'] == state['owner']:
-                return status['meeting_id']
+                return status
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return None
+
+    def current_meeting():
+        return (live_status() or {}).get('meeting_id')
 
     def current_notes(_claims):
         assert store is not None
         try:
             if args.cloud_room:
                 mid = current_meeting()
-                return store.record(mid) if mid else {'transcript': [], 'notes': [], 'action_items': []}
+                return store.record(mid) if mid else {'transcript': [], 'notes': [], 'action_items': [], 'ideas': [], 'asks': []}
             status = json.loads((meeting.dir / 'bot-status.json').read_text())
             return store.record(status['meeting_id'])
         except (OSError, ValueError, KeyError):
-            return {'transcript': [], 'notes': [], 'action_items': []}
+            return {'transcript': [], 'notes': [], 'action_items': [], 'ideas': [], 'asks': []}
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -672,7 +711,8 @@ async def _run(args, cloud_secrets=None):
     if runner is None:
         app = create_app(state=state, keys=keys, origin=origin, notes=current_notes if store else None,
                          notes_store=store, current_meeting=current_meeting, destinations=destinations,
-                         loopback=args.loopback, turbo_product=product, live_turbo_room=live_turbo_room)
+                         loopback=args.loopback, turbo_product=product, live_turbo_room=live_turbo_room,
+                         modes=BotModes(meeting.dir, live_status))
         runner = (await start_loopback(app) if args.loopback
                   else await start_web(app, cert_file=args.cert_file, key_file=args.key_file))
     try:

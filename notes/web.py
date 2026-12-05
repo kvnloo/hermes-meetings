@@ -21,6 +21,8 @@ def _render(record):
     summary = "".join(item(x, x["kind"]) for x in record["summary"])
     notes = "".join(item(x, x["kind"]) for x in record["notes"])
     actions = "".join(item(x, x["owner"] or "Unassigned") for x in record["action_items"])
+    ideas = "".join(item(x, x["kind"]) for x in record["ideas"])
+    asks = "".join(item(x, x["kind"]) for x in record["asks"])
     transcript = "".join(
         f'<li id="segment-{x["id"]}"><strong>{escape(x["speaker"])}</strong> '
         f'<small>{x["start_ms"]}–{x["end_ms"]} ms</small><div>{escape(x["text"])}</div></li>'
@@ -35,6 +37,8 @@ li{{margin-bottom:.6rem;white-space:pre-wrap}} li:target{{outline:2px solid curr
 <h2>Rolling summary</h2><ul>{summary or '<li>No summary yet.</li>'}</ul>
 <h2>Notes</h2><ul>{notes or '<li>No marked notes yet.</li>'}</ul>
 <h2>Action items</h2><ul>{actions or '<li>No explicit actions yet.</li>'}</ul>
+<h2>Ideas</h2><ul>{ideas or '<li>No ideas yet.</li>'}</ul>
+<h2>Owner asks (recorded only, not run)</h2><ul>{asks or '<li>No explicit asks yet.</li>'}</ul>
 <h2>Transcript</h2><ol>{transcript or '<li>No transcript yet.</li>'}</ol></html>'''
 
 

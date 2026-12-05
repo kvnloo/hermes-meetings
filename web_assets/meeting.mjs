@@ -41,6 +41,29 @@ export function isApprovalNudge(topic, participant) {
     && (participant.attributes || {})['hermes.role'] === 'bot';
 }
 
+const MODE_LABELS = { owner: 'Owner', paired: 'Paired', listening: 'Listening' };
+
+export function isModeName(mode) {
+  return typeof mode === 'string' && Object.hasOwn(MODE_LABELS, mode);
+}
+
+// The room mode is an attribute on the bot participant; the same words on anyone else mean nothing.
+export function botMode(participant) {
+  if (!participant || participant.identity !== 'hermes-bot') return null;
+  const attributes = participant.attributes || {};
+  return attributes['hermes.role'] === 'bot' && isModeName(attributes['hermes.mode']) ? attributes['hermes.mode'] : null;
+}
+
+// Badge for everyone; the toggle group only for an owner whose gateway offers it. An unknown mode hides both.
+export function renderMode(badge, group, buttons, mode, canControl) {
+  const known = isModeName(mode);
+  badge.hidden = !known;
+  badge.textContent = known ? `Mode: ${MODE_LABELS[mode]}` : '';
+  badge.dataset.mode = known ? mode : '';
+  group.hidden = !known || !canControl;
+  for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+}
+
 const STATUS = { pending: 'Waiting for your approval', processing: 'Approved · creating cards and event…',
   done: 'Done', partial: 'Partly done — some effects are not verified', failed: 'Failed' };
 
@@ -112,6 +135,9 @@ function run() {
   const mic = el('mic');
   const camera = el('camera');
   const share = el('share');
+  const modeBadge = el('mode-badge');
+  const modeGroup = el('mode-controls');
+  const modeButtons = [...modeGroup.querySelectorAll('button')];
   let invite = new URLSearchParams(location.hash.slice(1)).get('token') || '';
   if (location.hash) history.replaceState(null, '', location.pathname);
   if (invite.length > 8192) invite = '';
@@ -325,9 +351,38 @@ function run() {
     }
   });
 
+  function showMode(session, mode) {
+    if (active !== session) return;
+    session.mode = mode;
+    renderMode(modeBadge, modeGroup, modeButtons, mode,
+      session.info?.role === 'owner' && session.info.modeControl === true && session.room.state === 'connected');
+  }
+
+  async function changeMode(session, mode) {
+    if (!session?.info?.modeControl || session.room.state !== 'connected' || session.modeSending) return;
+    session.modeSending = true;
+    notice.textContent = '';
+    for (const button of modeButtons) button.disabled = true;
+    try {
+      const response = await fetch('/api/mode', { method: 'POST',
+        headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }), cache: 'no-store', redirect: 'error', credentials: 'omit' });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      showMode(session, result.mode);
+    } catch {
+      if (active === session) notice.textContent = 'The meeting bot did not change the mode.';
+    } finally {
+      session.modeSending = false;
+      for (const button of modeButtons) button.disabled = false;
+    }
+  }
+  for (const button of modeButtons) button.addEventListener('click', () => void changeMode(active, button.dataset.mode));
+
   function reset(session, text) {
     if (active !== session) return;
     active = undefined;
+    renderMode(modeBadge, modeGroup, modeButtons, null, false);
     clearTimeout(session.turboTimer);
     turboPanel.hidden = turboConsent.hidden = turboForm.hidden = el('turbo-banner').hidden = true;
     turboForm.reset();
@@ -417,6 +472,15 @@ function run() {
     room.on(RoomEvent.DataReceived, (_payload, participant, _kind, topic) => {
       if (active === session && isApprovalNudge(topic, participant)) void refreshApprovals(session);
     });
+    const followBot = (participant) => {
+      const mode = botMode(participant);
+      if (mode) showMode(session, mode);
+    };
+    room.on(RoomEvent.ParticipantAttributesChanged, (_changed, participant) => followBot(participant));
+    room.on(RoomEvent.ParticipantConnected, followBot);
+    room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+      if (participant.identity === 'hermes-bot') showMode(session, null);
+    });
     for (const event of [RoomEvent.TrackMuted, RoomEvent.TrackUnmuted, RoomEvent.AudioPlaybackStatusChanged]) {
       room.on(event, sync);
     }
@@ -424,6 +488,7 @@ function run() {
       if (active !== session) return;
       status.textContent = 'Reconnecting…';
       turboForm.hidden = turboConsent.hidden = true;
+      modeGroup.hidden = true;
       sync();
     });
     const showConnected = () => {
@@ -431,7 +496,11 @@ function run() {
       status.textContent = `In ${session.info.room} · ${session.info.role === 'view' ? 'View only' : session.info.role}`;
       sync();
     };
-    room.on(RoomEvent.Reconnected, showConnected);
+    room.on(RoomEvent.Reconnected, () => {
+      showConnected();
+      showMode(session, session.mode);
+      for (const participant of room.remoteParticipants.values()) followBot(participant);
+    });
     room.on(RoomEvent.Disconnected, () => reset(session, 'Meeting disconnected. Reopen your invite or enter your token to rejoin.'));
     // Start audio unlock in the click gesture; offer an explicit second tap if the browser blocks it.
     void room.startAudio().catch(() => {});
@@ -465,6 +534,9 @@ function run() {
       form.hidden = true;
       controls.hidden = false;
       showConnected();
+      // The session answer seeds the badge; the bot's live attribute wins whenever it is present.
+      showMode(session, session.mode ?? session.info.mode);
+      for (const participant of room.remoteParticipants.values()) followBot(participant);
       if (session.info.turbo) void refreshTurbo(session);
       if (session.info.approvals === true && session.info.role === 'owner') {
         try { zoneField.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* leave blank: owner must type a zone */ }
