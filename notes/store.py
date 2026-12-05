@@ -113,6 +113,28 @@ class NotesStore:
                 meeting_id TEXT PRIMARY KEY REFERENCES meetings(id), identity TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO meeting_owners VALUES (?, ?)", (meeting_id, identity))
 
+    def log_candidate(self, meeting_id, *, candidate, status, kind, at_ms):
+        """Count one ghost-card transition (metadata only: never the card's words)."""
+        _text(candidate, 64)
+        if status not in ("shown", "withheld", "accepted", "dismissed") or kind not in ("answer", "ask"):
+            raise ValueError("invalid candidate transition")
+        if type(at_ms) is not int or not 0 <= at_ms <= _MAX_TIME:
+            raise ValueError("invalid candidate time")
+        with self._db(write=True) as db:
+            self._meeting(db, meeting_id)
+            db.execute("""CREATE TABLE IF NOT EXISTS candidate_events (
+                id INTEGER PRIMARY KEY, meeting_id TEXT NOT NULL REFERENCES meetings(id),
+                candidate TEXT NOT NULL, status TEXT NOT NULL, kind TEXT NOT NULL, at_ms INTEGER NOT NULL)""")
+            db.execute("INSERT INTO candidate_events (meeting_id, candidate, status, kind, at_ms) VALUES (?, ?, ?, ?, ?)",
+                       (meeting_id, candidate, status, kind, at_ms))
+
+    @staticmethod
+    def _candidates(db, meeting_id):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='candidate_events'").fetchone():
+            return []
+        return [dict(row) for row in db.execute("""SELECT candidate, status, kind, at_ms FROM candidate_events
+            WHERE meeting_id = ? ORDER BY id""", (meeting_id,))]
+
     @staticmethod
     def _owner(db, meeting_id):
         """The bound owner identity, or '' (which matches no speaker, so nothing is treated as the owner's ask)."""
@@ -133,6 +155,9 @@ class NotesStore:
             owner = self._owner(db, meeting_id)
             if approvals:
                 record['approvals'] = approvals
+            candidates = self._candidates(db, meeting_id)
+            if candidates:
+                record['candidates'] = candidates
         record.update(extract(record["transcript"], owner=owner))
         return record
 
