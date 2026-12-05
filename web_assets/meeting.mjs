@@ -64,6 +64,34 @@ export function renderMode(badge, group, buttons, mode, canControl) {
   for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
 }
 
+const CANDIDATE_KINDS = { answer: 'Answer ready', ask: 'Your ask' };
+
+// Ghost cards, rendered for the owner only: each pending card's preview (textContent only) with Accept and Dismiss.
+// Returns the buttons; none means there is nothing to show.
+export function renderCandidates(doc, root, badge, candidates, { onAct, hide } = {}) {
+  root.replaceChildren();
+  const cards = (Array.isArray(candidates) ? candidates : []).filter((c) => c && typeof c.id === 'string'
+    && Object.hasOwn(CANDIDATE_KINDS, c.kind) && (c.status === 'shown' || c.status === 'withheld')
+    && !hide?.has(c.id)).slice(-8);
+  badge.textContent = cards.length ? `Hand raised · ${cards.length}` : '';
+  const buttons = [];
+  for (const card of cards) {
+    const item = doc.createElement('li');
+    item.className = `ghost-card ghost-${card.status}`;
+    const add = (tag, text) => { const n = doc.createElement(tag); n.textContent = text; item.append(n); return n; };
+    add('strong', CANDIDATE_KINDS[card.kind]);
+    add('p', String(card.preview ?? '').slice(0, 280));
+    for (const [action, label] of [['accept', 'Accept'], ['dismiss', 'Dismiss']]) {
+      const button = add('button', label);
+      button.type = 'button';
+      if (onAct) button.addEventListener('click', () => onAct(card.id, action));
+      buttons.push(button);
+    }
+    root.append(item);
+  }
+  return buttons;
+}
+
 const STATUS = { pending: 'Waiting for your approval', processing: 'Approved · creating cards and event…',
   done: 'Done', partial: 'Partly done — some effects are not verified', failed: 'Failed' };
 
@@ -378,11 +406,54 @@ function run() {
     }
   }
   for (const button of modeButtons) button.addEventListener('click', () => void changeMode(active, button.dataset.mode));
+  const candidateBox = el('candidates');
+  const candidateList = el('candidate-list');
+  const candidateBadge = el('candidate-badge');
+
+  function showCandidates(session, list) {
+    const buttons = renderCandidates(document, candidateList, candidateBadge, list,
+      { hide: session.acted, onAct: (id, action) => void actCandidate(session, id, action) });
+    candidateBox.hidden = buttons.length === 0;
+  }
+
+  // Owner only: the gateway answers 403 to anyone else, and a guest page never asks.
+  async function refreshCandidates(session) {
+    if (active !== session || session.info?.role !== 'owner' || session.info.candidateControl !== true) return;
+    clearTimeout(session.candidateTimer);
+    try {
+      const response = await fetch('/api/candidate', { headers: { Authorization: `Bearer ${session.token}` },
+        cache: 'no-store', redirect: 'error', credentials: 'omit' });
+      if (response.ok && active === session) showCandidates(session, (await response.json()).candidates);
+    } catch { /* the next poll retries */ }
+    if (active === session) session.candidateTimer = setTimeout(() => refreshCandidates(session), 2000);
+  }
+
+  async function actCandidate(session, id, action) {
+    if (active !== session || session.candidateSending) return;
+    session.candidateSending = true;
+    for (const button of candidateList.querySelectorAll('button')) button.disabled = true;
+    try {
+      const response = await fetch('/api/candidate', { method: 'POST',
+        headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, action }), cache: 'no-store', redirect: 'error', credentials: 'omit' });
+      if (!response.ok) throw new Error(`candidate ${response.status}`);
+      session.acted.add(id);
+    } catch {
+      if (active === session) notice.textContent = 'The meeting bot did not take that.';
+    } finally {
+      session.candidateSending = false;
+      void refreshCandidates(session);
+    }
+  }
 
   function reset(session, text) {
     if (active !== session) return;
     active = undefined;
     renderMode(modeBadge, modeGroup, modeButtons, null, false);
+    clearTimeout(session.candidateTimer);
+    candidateBox.hidden = true;
+    candidateList.replaceChildren();
+    candidateBadge.textContent = '';
     clearTimeout(session.turboTimer);
     turboPanel.hidden = turboConsent.hidden = turboForm.hidden = el('turbo-banner').hidden = true;
     turboForm.reset();
@@ -440,7 +511,7 @@ function run() {
     const room = new Room({ adaptiveStream: true, dynacast: true,
       publishDefaults: publishDefaults(supportsAV1?.()),
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    const session = { room, token: bearer };
+    const session = { room, token: bearer, acted: new Set() };
     active = session;
     const sync = () => syncControls(session);
     room.registerTextStreamHandler('lk.chat', async (reader, sender) => {
@@ -538,6 +609,7 @@ function run() {
       showMode(session, session.mode ?? session.info.mode);
       for (const participant of room.remoteParticipants.values()) followBot(participant);
       if (session.info.turbo) void refreshTurbo(session);
+      if (session.info.role === 'owner' && session.info.candidateControl === true) void refreshCandidates(session);
       if (session.info.approvals === true && session.info.role === 'owner') {
         try { zoneField.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* leave blank: owner must type a zone */ }
         panel.hidden = false;
