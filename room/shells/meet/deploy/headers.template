@@ -1,0 +1,4 @@
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://www.gstatic.com; style-src 'self'; img-src 'self'; connect-src ws://127.0.0.1:8797; frame-src {{ROOM_ORIGIN}}; base-uri 'none'; form-action 'none'; frame-ancestors {{FRAME_ANCESTORS}}
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff

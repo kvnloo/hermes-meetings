@@ -1,0 +1,17 @@
+{
+  "addOns": {
+    "common": {
+      "name": "{{ADDON_NAME}}",
+      "logoUrl": "{{ADDON_BASE_URL}}logo.png"
+    },
+    "meet": {
+      "web": {
+        "sidePanelUrl": "{{ADDON_BASE_URL}}sidepanel.html",
+        "supportsScreenSharing": false,
+        "addOnOrigins": ["{{ADDON_ORIGIN}}", "{{ROOM_ORIGIN}}"],
+        "logoUrl": "{{ADDON_BASE_URL}}logo.png",
+        "darkModeLogoUrl": "{{ADDON_BASE_URL}}logo-dark.png"
+      }
+    }
+  }
+}
