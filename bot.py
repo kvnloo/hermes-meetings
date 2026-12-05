@@ -15,6 +15,16 @@ Secrets arrive as ONE JSON line on stdin (--bootstrap): {"token": <LiveKit JWT>,
 credential>}. stdin is closed after the line is read; no secret is read from argv, files or the environment.
 Voice is optional: without --voice-url the voice adapter is never contacted, and the guest/media/notes paths still run.
 Owner audio is held in memory only; nothing but counters (status file) and notes text (--notes-dir) is written.
+
+Room mode on the owner's 'oai-events' channel (the repos name one mode differently):
+    hermes-meetings "owner"     <-> z0live "active"
+    hermes-meetings "listening" <-> z0live "listening"
+    hermes-meetings "paired"    <-> z0live "paired"
+  bot -> z0live   {"type": "session.mode.set", "mode": <z0live name>, "epoch": <int>}   on start and on local changes
+  z0live -> bot   {"type": "session.mode.state", "mode": <z0live name>, "epoch": <int, optional>}
+                      applied locally and never sent back; an epoch older than the last one sent is ignored
+  z0live -> bot   {"type": "session.mode.note", "text" | "note" | "content": <str>}
+                      stored as notes data and shown as one chat line; it triggers nothing
 """
 from __future__ import annotations
 
@@ -25,7 +35,9 @@ import io
 import json
 import logging
 import re
+import secrets
 import signal
+import sqlite3
 import sys
 import time
 import wave
@@ -41,6 +53,7 @@ from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSes
 from aiortc.mediastreams import MediaStreamError
 from livekit import rtc
 from .guest_client import GuestHermes
+from .mode_control import read_request
 from .notes.store import NotesStore
 from .turns import APPROVAL_TOPIC, ApprovalNotices, Turns
 
@@ -59,18 +72,31 @@ _SECRET_RE = re.compile(
     r"github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\s+[A-Za-z0-9._-]{16,})\b"
 )
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MARKED_NOTE_RE = re.compile(r"(?:note|decision|question|blocker|proposal|idea|takeaway)\s*:", re.I)
+Z0LIVE_MODES = {"owner": "active", "listening": "listening", "paired": "paired"}
+ROOM_MODES = {theirs: ours for ours, theirs in Z0LIVE_MODES.items()}
+MODE_ATTRIBUTE = "hermes.mode"  # on the bot participant, so late joiners see it too
+NOTE_SPEAKER = "z0-note"        # never the owner: a model-written note must not become an owner action or ask
+NOTE_MAX, NOTE_CHAT_MAX = 2000, 200
+
+
+def one_line(text: str) -> str:
+    return re.sub(r"\s+", " ", _CTRL_RE.sub(" ", str(text or ""))).strip()
+
+
+def scrub(text: str, limit: int) -> str:
+    """One bounded line with recognizable addresses and credentials removed."""
+    clean = _EMAIL_RE.sub("[redacted-email]", one_line(text))
+    clean = _SECRET_RE.sub("[redacted-secret]", clean)
+    if len(clean) > limit:
+        clean = clean[:limit - 1].rstrip() + "…"
+    return clean
 
 
 def sanitize_guest_context(speaker: str, text: str) -> tuple[str, str]:
     """Scrub speaker identity and transcript text before sending as read-only guest context."""
     safe_speaker = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(speaker or "guest")).strip("_")[:40] or "guest"
-    clean = _CTRL_RE.sub(" ", str(text or ""))
-    clean = re.sub(r"\s+", " ", clean).strip()
-    clean = _EMAIL_RE.sub("[redacted-email]", clean)
-    clean = _SECRET_RE.sub("[redacted-secret]", clean)
-    if len(clean) > 600:
-        clean = clean[:599].rstrip() + "…"
-    return safe_speaker, clean
+    return safe_speaker, scrub(text, 600)
 
 
 def log(event, **kw):
@@ -188,11 +214,14 @@ class VoiceLeg:
         self.closed = False
         self.assistant = ""
         self.tasks = set()
+        self.mode_epoch = 0          # epoch of the last session.mode.set sent on this call
+        self.mode_corrected = False  # one correction per refused remote mode: never a loop
 
     async def start(self, http: ClientSession):
         self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.dc = self.pc.createDataChannel("oai-events")
         self.dc.on("message", self.on_event)
+        self.dc.on("open", self.sync_mode)
         self.pc.on("track", self.on_track)
         self.pc.addTrack(self.mic)
         await self.pc.setLocalDescription(await self.pc.createOffer())
@@ -237,6 +266,12 @@ class VoiceLeg:
             self.assistant += e.get("delta", "")
         elif kind == "session.input_transcript.delta":
             self.bot.transcript(self.bot.owner, e.get("delta", ""), heard_by="z0live")
+        elif kind == "session.started":
+            self.sync_mode()
+        elif kind == "session.mode.state":
+            self.on_mode_state(e)
+        elif kind == "session.mode.note":
+            self.bot.capture_mode_note(self, e)
         elif kind == "session.closed":
             log("voice.closed", reason=e.get("reason"))
             self.closed = True
@@ -244,6 +279,52 @@ class VoiceLeg:
         if self.assistant and (self.assistant.rstrip().endswith((".", "?", "!")) or len(self.assistant) > 400):
             text, self.assistant = self.assistant.strip(), ""
             self.bot.say_in_chat(text)
+
+    def send_mode(self, mode: str, epoch: int | None = None) -> bool:
+        """Tell z0live the room mode. False when there is no open channel; the next sync_mode() covers that."""
+        value = Z0LIVE_MODES.get(mode)
+        if value is None or self.closed or not self.dc or getattr(self.dc, "readyState", "") != "open":
+            return False
+        epoch = self.bot.turns.epoch if epoch is None else epoch
+        try:
+            self.dc.send(json.dumps({"type": "session.mode.set", "mode": value, "epoch": epoch}))
+        except Exception:  # noqa: BLE001 - a closing channel must not undo the local mode change
+            self.bot.counts["voice_mode_failed"] += 1
+            return False
+        self.mode_epoch = epoch
+        self.bot.counts["voice_mode_sent"] += 1
+        return True
+
+    def sync_mode(self):
+        self.send_mode(self.bot.turns.mode)
+
+    def on_mode_state(self, e):
+        """z0live reports its mode (it hears the owner's microphone). Apply it without echoing it back."""
+        turns, counts = self.bot.turns, self.bot.counts
+        value = e.get("mode")
+        mode = ROOM_MODES.get(value) if isinstance(value, str) else None
+        if mode is None or self.closed or self.bot.voice is not self:
+            counts["voice_mode_ignored"] += 1
+            return
+        epoch = e.get("epoch")
+        if type(epoch) is int and epoch < self.mode_epoch:
+            counts["voice_mode_stale"] += 1
+            return
+        if mode == turns.mode:
+            self.mode_corrected = False
+            return
+        if mode != "owner" and not turns.owner_tracks:  # no live owner microphone: only narrowing is accepted
+            counts["voice_mode_ignored"] += 1
+            return
+        if not turns.can_enter(mode):
+            counts["voice_mode_refused"] += 1
+            if not self.mode_corrected:
+                self.mode_corrected = True
+                turns.announce("Paired mode unavailable: no isolated guest host.")
+                self.send_mode(turns.mode)
+            return
+        self.mode_corrected = False
+        turns.switch_mode(mode, source="remote")
 
     def send_guest_context(self, speaker: str, text: str) -> bool:
         """Send scrubbed read-only guest context over oai-events commentary channel (never triggers tools/approvals)."""
@@ -306,6 +387,11 @@ class Bot:
         if self.notes and not self.asr_url:
             raise ValueError("notes require local ASR")
         self.meeting_id = a.meeting_id or (self.notes.create() if self.notes else None)
+        if self.notes:
+            try:  # explicit asks are extracted from this identity's speech only
+                self.notes.bind_owner(self.meeting_id, self.owner)
+            except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+                log("notes.owner_unbound", error=type(exc).__name__)
         self.clock = time.monotonic()
         # Approvals exist only with notes. The web process writes the journal; the bot only reads it and sends nudges.
         self.journal = Journal(self.notes) if self.notes and Journal else None
@@ -313,7 +399,12 @@ class Bot:
         self.turns = Turns(self.recognize, self.note, self.owner_audio, self.say_in_chat, self.counts,
                            journal=self.journal, meeting_id=self.meeting_id, owner_ident=self.owner,
                            owner_stream=self.owner_stream, timing=lambda **kw: log("turn.timing", **kw),
-                           guest_context=(self.forward_guest_context if self.paired_z0live_context and self.voice_url else None))
+                           guest_context=(self.forward_guest_context if self.paired_z0live_context and self.voice_url else None),
+                           on_mode_change=self.mode_changed)
+        # Browser mode requests arrive beside the status file, addressed to this bot instance.
+        self.instance = secrets.token_hex(16)
+        self.mode_request, self.mode_result = "", None
+        self.mode_publishing = asyncio.Lock()
         self.hold = int(max(0.0, getattr(a, "owner_hold_s", 0.0)) * SR) * 2  # bytes; 0 = never release early
         self.notices = (ApprovalNotices(self.journal, self.meeting_id, self.owner, self.publish_private, self.counts)
                         if self.journal else None)
@@ -370,6 +461,79 @@ class Bot:
                 await asyncio.wait_for(self.stop.wait(), 0.5)
             except asyncio.TimeoutError:
                 pass
+
+    # -- mode ----------------------------------------------------------------------------------------------------
+    def mode_changed(self, mode, epoch, source):
+        log("mode.changed", mode=mode, source=source)
+        if source != "remote" and self.voice:  # a remote change came from z0live: sending it back would ping-pong
+            self.voice.send_mode(mode, epoch=epoch)
+        if not self.stop.is_set():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            self.spawn(self.publish_mode())
+
+    async def publish_mode(self):
+        async with self.mode_publishing:
+            try:
+                await asyncio.wait_for(
+                    self.room.local_participant.set_attributes({MODE_ATTRIBUTE: self.turns.mode}), 5)
+                self.counts["mode_published"] += 1
+            except Exception as exc:  # noqa: BLE001 - the badge is best effort; the mode itself already changed
+                self.counts["mode_publish_failed"] += 1
+                log("mode.publish_failed", error=type(exc).__name__)
+
+    def apply_mode_request(self):
+        """Apply one browser request. The gateway verified the owner's token; the owner must also be in the room,
+        so that leaving it still resets the mode."""
+        if not self.a.status_file:
+            return
+        req = read_request(Path(self.a.status_file).parent)
+        if not req or req["bot"] != self.instance or req["id"] == self.mode_request:
+            return
+        self.mode_request = req["id"]
+        error = ""
+        if not self.owner_present():
+            error = "owner-absent"
+        elif req["mode"] != self.turns.mode and not self.turns.switch_mode(req["mode"], source="web"):
+            error = "unavailable"
+        self.mode_result = {"id": req["id"], "ok": not error, "error": error}
+        self.counts["mode_request:" + (error or "ok")] += 1
+        self.write_status()
+
+    async def watch_mode_requests(self):
+        while not self.stop.is_set():
+            try:
+                self.apply_mode_request()
+            except OSError as exc:
+                log("mode.request_failed", error=type(exc).__name__)
+            try:
+                await asyncio.wait_for(self.stop.wait(), 0.2)
+            except asyncio.TimeoutError:
+                pass
+
+    def capture_mode_note(self, leg, event):
+        """A brainstorm note from z0live: saved to the notes store and shown as one quiet chat line. Data only."""
+        raw = next((event[k] for k in ("text", "note", "content") if isinstance(event.get(k), str)), "")
+        text = one_line(raw)[:NOTE_MAX]
+        if not text or leg.closed or leg is not self.voice:
+            self.counts["voice_mode_note_ignored"] += 1
+            return
+        self.counts["voice_mode_note"] += 1
+        if self.notes:
+            self.spawn(self.save_mode_note(text, int((time.monotonic() - self.clock) * 1000)))
+        self.say_in_chat("Note captured: " + scrub(text, NOTE_CHAT_MAX))
+
+    async def save_mode_note(self, text, at):
+        if not _MARKED_NOTE_RE.match(text):
+            text = "Note: " + text
+        try:
+            await asyncio.to_thread(self.notes.append, self.meeting_id, speaker=NOTE_SPEAKER, text=text,
+                                    start_ms=at, end_ms=at)
+        except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+            self.counts["voice_mode_note_failed"] += 1
+            log("notes.mode_note_failed", error=type(exc).__name__)
 
     # -- input ---------------------------------------------------------------------------------------------------
     async def recognize(self, pcm):
@@ -559,12 +723,15 @@ class Bot:
         await self.room.local_participant.publish_track(
             track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE, dtx=False, red=True))
         log("room.published", track="z0-voice")
+        self.spawn(self.publish_mode())
         self.spawn(self._chat("z0 (Hermes) joined. Guests are context-only until the owner enables paired mode. "
                               + ("Live notes transcribe microphones locally; no audio is saved." if self.notes else "")))
         # already-present participants are delivered via track_subscribed by the SDK
         self.spawn(self.keep_alive())
         if self.notices:
             self.spawn(self.watch_approvals())
+        if self.a.status_file:
+            self.spawn(self.watch_mode_requests())
         while not self.stop.is_set():
             self.write_status()
             try:
@@ -591,7 +758,8 @@ class Bot:
                         "paired_z0live_context": self.paired_z0live_context},
               "frames_in": dict(self.frames_in), "forwarded_to_voice": dict(self.forwarded),
               "talkspurts": {k: {"spurts": v["spurts"], "seconds": round(v["seconds"], 2)} for k, v in self.talk.items()},
-              "counts": dict(self.counts), "meeting_id": self.meeting_id, "mode": self.turns.mode}
+              "counts": dict(self.counts), "meeting_id": self.meeting_id, "mode": self.turns.mode,
+              "instance": self.instance, "mode_result": self.mode_result}
         tmp = Path(self.a.status_file + ".tmp")
         tmp.write_text(json.dumps(st, ensure_ascii=False))
         tmp.replace(self.a.status_file)
