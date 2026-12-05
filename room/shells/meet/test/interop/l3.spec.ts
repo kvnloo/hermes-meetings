@@ -1,6 +1,6 @@
 /**
  * The Meet dock (real build, real Chrome) against lane L3's real bridge server.
- * Skips until room/bridge exists beside this shell, or point ROOM_BRIDGE_DIR at a checkout of it.
+ * The bridge lives in kvnloo/ripple (plugin/bridge); skips unless ROOM_BRIDGE_DIR points at it.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -11,8 +11,8 @@ import { expect, test } from "@playwright/test";
 import { ADDON, frameByUrl, HOST, prepare, startSites } from "../e2e/harness.ts";
 
 const here = import.meta.dirname;
-const bridgeDir = resolve(process.env.ROOM_BRIDGE_DIR ?? join(here, "../../../../bridge"));
-test.skip(!existsSync(join(bridgeDir, "server.py")), `no L3 bridge at ${bridgeDir}`);
+const bridgeDir = resolve(process.env.ROOM_BRIDGE_DIR ?? "");
+test.skip(!existsSync(join(bridgeDir, "server.py")), `no L3 bridge at ${bridgeDir} (set ROOM_BRIDGE_DIR to ripple's plugin/bridge)`);
 
 let sites: Awaited<ReturnType<typeof startSites>>;
 let hermes: ChildProcessWithoutNullStreams;

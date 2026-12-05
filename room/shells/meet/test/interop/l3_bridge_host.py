@@ -1,6 +1,6 @@
 """Run lane L3's real bridge for the interop test; only the human owner is scripted.
 
-usage: python -B l3_bridge_host.py <room/bridge dir> <allowed origin> <scratch dir>
+usage: python -B l3_bridge_host.py <bridge dir: kvnloo/ripple plugin/bridge> <allowed origin> <scratch dir>
 stdin:  one JSON object per line, {"tool": "room_context", "args": {...}}  (stands in for the agent)
 stdout: one JSON object per line
 """

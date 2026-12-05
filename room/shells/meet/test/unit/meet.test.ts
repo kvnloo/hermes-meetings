@@ -125,7 +125,7 @@ describe("main stage", () => {
     expect(frame!.allow).not.toMatch(/microphone|camera|display-capture/);
   });
 
-  it("clearly marks the placeholder mount when room/web is not configured", async () => {
+  it("clearly marks the placeholder mount when no Ripple canvas build is configured", async () => {
     const meet = fakeMeet();
     meet.state = encodeStartingState(generateRoomSecret(), PAGE);
     const { frame } = await stage(meet, { ...config, roomUrl: "http://localhost:5173", roomIsPlaceholder: true });

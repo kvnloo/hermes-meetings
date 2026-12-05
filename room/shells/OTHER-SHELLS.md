@@ -7,7 +7,7 @@ Nothing here is built. Facts come from the pages linked in each section, read on
 
 | Piece | Reuse |
 |---|---|
-| `room/web` with `?shell=<name>` | unchanged |
+| Ripple's canvas page ([kvnloo/ripple `canvas/`](https://github.com/kvnloo/ripple/tree/main/canvas)) with `?shell=<name>` | unchanged |
 | Dock, bridge client, listener, secret handling (`meet/src/{dock,bridge,audio,room,shell}`) | reusable; `hello.shell` is currently fixed to `"meet"` and the secret link to this layout |
 | Host adapter (`meet/src/meet/`) | rewritten per platform: start a shared session, hand over the invite, open dock and stage |
 | Own-tab dock (`dock.html`) | the likely default wherever the host blocks mic or loopback |

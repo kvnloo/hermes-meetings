@@ -1,6 +1,10 @@
 # Hermes Room: Google Meet shell
 
-A Meet add-on around the Room (`room/CONTRACT.md` §6):
+A Meet add-on around the Room (Ripple's
+[`docs/CONTRACT.md`](https://github.com/kvnloo/ripple/blob/main/docs/CONTRACT.md) §6).
+The Room itself lives in [kvnloo/ripple](https://github.com/kvnloo/ripple): the
+canvas page in `canvas/`, sync in `sync/`, the `hermes-room` bridge plugin in
+`plugin/bridge/`. Only this shell stays in hermes-meetings.
 
 - **Side panel** (`sidepanel.html`): the *My Agent* dock. Connects to your own
   Hermes at `ws://127.0.0.1:8797/bridge`, shows consent, listens to your mic
@@ -28,16 +32,18 @@ npm run build         # needs VITE_CLOUD_PROJECT_NUMBER and VITE_ROOM_URL for a 
 
 The browser tests use ports 4410-4412 and the contract's 8797, so stop any
 running bridge first. The `l3-interop` project runs the dock against the real
-`room/bridge` server and **skips while that directory is absent**:
+bridge server from a Ripple checkout (`plugin/bridge/`) and **skips unless
+`ROOM_BRIDGE_DIR` points at it**:
 
 ```sh
-python3 -m venv /tmp/l3venv && /tmp/l3venv/bin/pip install -r ../../bridge/tests/requirements.txt
-ROOM_BRIDGE_PYTHON=/tmp/l3venv/bin/python npm run test:e2e
-# before the lanes are merged, also set ROOM_BRIDGE_DIR=/path/to/room/bridge
+git clone https://github.com/kvnloo/ripple /tmp/ripple
+python3 -m venv /tmp/l3venv && /tmp/l3venv/bin/pip install -r /tmp/ripple/plugin/bridge/tests/requirements.txt
+ROOM_BRIDGE_DIR=/tmp/ripple/plugin/bridge ROOM_BRIDGE_PYTHON=/tmp/l3venv/bin/python npm run test:e2e
 ```
 
 Without `VITE_ROOM_URL` the main stage mounts `http://localhost:5173`
-(`room/web`'s dev server) under a yellow **PLACEHOLDER MOUNT** banner.
+(the dev server of Ripple's `canvas/`, `npm run dev`) under a yellow
+**PLACEHOLDER MOUNT** banner.
 
 ## Layout
 

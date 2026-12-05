@@ -10,7 +10,7 @@ export const BRIDGE_URL = "ws://127.0.0.1:8797/bridge";
  */
 export const MEET_SDK_URL = "https://www.gstatic.com/meetjs/addons/1.1.0/meet.addons.js";
 
-/** room/web's Vite dev server. Used only while no real Room build is configured. */
+/** The Vite dev server of Ripple's canvas/ (kvnloo/ripple). Used only while no real Room build is configured. */
 export const PLACEHOLDER_ROOM_URL = "http://localhost:5173";
 
 export interface ShellConfig {

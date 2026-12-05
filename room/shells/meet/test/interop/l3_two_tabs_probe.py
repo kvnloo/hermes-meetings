@@ -1,7 +1,7 @@
 """Probe, not a test: how L3's bridge treats Meet's two connections (dock + Room page) from one person.
 Evidence for item 1 of room/CONTRACT-QUESTIONS-L4.md.
 
-usage: python -B l3_two_tabs_probe.py <room/bridge dir>   (needs room/bridge/tests/requirements.txt)
+usage: python -B l3_two_tabs_probe.py <bridge dir>   (kvnloo/ripple plugin/bridge; needs its tests/requirements.txt)
 """
 import importlib.util, sys, tempfile, time
 from pathlib import Path

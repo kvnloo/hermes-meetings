@@ -17,7 +17,7 @@ export default defineConfig({
       use: { channel, launchOptions: { args: media } },
     },
     {
-      // The real L3 bridge; skips when room/bridge is not present.
+      // The real L3 bridge from a Ripple checkout; skips unless ROOM_BRIDGE_DIR is set.
       name: "l3-interop",
       testMatch: "interop/l3.spec.ts",
       use: { channel, launchOptions: { args: media } },

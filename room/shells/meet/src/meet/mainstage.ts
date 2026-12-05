@@ -48,7 +48,7 @@ export async function startMainStage(
   if (config.roomIsPlaceholder) {
     const warning = doc.createElement("strong");
     warning.dataset.testid = "placeholder";
-    warning.textContent = `PLACEHOLDER MOUNT: no Room build configured (VITE_ROOM_URL); loading room/web's dev server at ${config.roomUrl}`;
+    warning.textContent = `PLACEHOLDER MOUNT: no Room build configured (VITE_ROOM_URL); loading Ripple's canvas dev server at ${config.roomUrl}`;
     bar.append(warning);
   }
 

@@ -16,3 +16,31 @@ jobs:
       - run: 'python -m pip install --only-binary=:all: -r requirements.txt'
       - run: python -B run_tests.py
       - run: node --test web_codec_test.mjs web_approvals_test.mjs
+
+  meet-shell:
+    name: Meet shell (typecheck, unit, e2e + bridge interop)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: room/shells/meet
+    env:
+      ROOM_BRIDGE_DIR: ${{ github.workspace }}/ripple/plugin/bridge
+    steps:
+      - uses: actions/checkout@v6
+      # The Room canvas, contract and hermes-room bridge live in kvnloo/ripple.
+      - uses: actions/checkout@v6
+        with:
+          repository: kvnloo/ripple
+          path: ripple
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: python -m pip install -r "$ROOM_BRIDGE_DIR/tests/requirements.txt"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx playwright install --with-deps chrome
+      - run: npm run test:e2e

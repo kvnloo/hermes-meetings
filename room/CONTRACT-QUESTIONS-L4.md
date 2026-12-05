@@ -1,5 +1,10 @@
 # Contract questions from lane L4 (Meet shell)
 
+> The contract now lives in Ripple:
+> [`docs/CONTRACT.md`](https://github.com/kvnloo/ripple/blob/main/docs/CONTRACT.md).
+> Contract v1 answers item 1 (one agent session per owner per room, `hello.role`).
+> `room/web` below is now Ripple's `canvas/`; the commit ids are as written then.
+
 `CONTRACT.md` was not changed. Each item is a gap, conflict or risk, followed by
 the conservative reading `room/shells/meet` implements.
 
