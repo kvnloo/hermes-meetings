@@ -16,7 +16,8 @@ from unittest.mock import patch
 from aiohttp.test_utils import TestClient, TestServer
 
 from .bot import NOTE_SPEAKER, Bot, VoiceLeg, parse_args
-from .mode_control import MODES, REQUEST_FILE, BotModes, read_request, write_request
+from .mode_control import (CANDIDATE_FILE, MODES, REQUEST_FILE, BotModes, read_candidate_request, read_request,
+                           write_candidate_request, write_request)
 from .notes.extract import extract
 from .notes.store import NotesStore
 from .notes.web import meeting_response
@@ -224,6 +225,9 @@ class BotRig(unittest.IsolatedAsyncioTestCase):
     def sent(self):
         return [(m["mode"], m["epoch"]) for m in self.channel.sent if m["type"] == "session.mode.set"]
 
+    def card(self, **fields):
+        self.leg.on_event(json.dumps({"type": "session.mode.candidate", **fields}))
+
 
 class VoiceSyncTests(BotRig):
     async def test_local_changes_reach_z0live_with_mapped_names_and_the_room(self):
@@ -411,9 +415,7 @@ def token(role, identity=OWNER):
     return mint(KEYS["key"], KEYS["secret"], identity, STATE["room"], role, ttl_s=300)
 
 
-class ModeEndpointTests(BotRig):
-    """Browser request -> gateway -> request file -> bot -> Turns -> z0live and room."""
-
+class GatewayRig(BotRig):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.alive = True
@@ -440,6 +442,10 @@ class ModeEndpointTests(BotRig):
 
     async def post(self, body, bearer=None, **kwargs):
         return await self.client.post("/api/mode", headers=self.headers(bearer), json=body, **kwargs)
+
+
+class ModeEndpointTests(GatewayRig):
+    """Browser request -> gateway -> request file -> bot -> Turns -> z0live and room."""
 
     async def test_owner_switches_every_mode_through_to_z0live(self):
         for mode in ("listening", "paired", "owner"):
@@ -525,6 +531,136 @@ class ModeEndpointTests(BotRig):
             write_request(self.dir, "active", self.bot.instance)
 
 
+def candidate(cid="c0a1b2c3d4e5f", status="shown", kind="answer", **extra):
+    return {"id": cid, "status": status, "kind": kind, "preview": "The bracket draft is ready for review.",
+            "request": "check the bracket draft", "epoch": 2, "ts": 1000.0, **extra}
+
+
+class CandidateBotTests(BotRig):
+    """z0live ghost cards reach the bot, are kept for the owner's browser, counted and logged, never shown in chat."""
+
+    async def test_transitions_are_kept_counted_and_logged(self):
+        self.card(**candidate(preview="Mail owner@example.com the bracket draft."))
+        self.card(**candidate("c2", status="withheld", kind="ask",
+                                                         preview="add a task for the bracket draft review"))
+        pending = self.bot.pending_candidates()
+        self.assertEqual([(c["id"], c["status"], c["kind"]) for c in pending],
+                         [("c0a1b2c3d4e5f", "shown", "answer"), ("c2", "withheld", "ask")])
+        self.assertNotIn("owner@example.com", pending[0]["preview"])
+        self.card(**candidate("c2", status="shown", kind="ask", preview=""))
+        self.assertEqual(self.bot.pending_candidates()[1]["preview"], "add a task for the bracket draft review")
+        self.card(**candidate(status="accepted"))
+        self.card(**candidate("c2", status="dismissed", kind="ask"))
+        await self.settle()
+        self.assertEqual(self.bot.pending_candidates(), [])
+        self.assertEqual({k: v for k, v in self.bot.counts.items() if k.startswith("candidate:")},
+                         {"candidate:shown": 2, "candidate:withheld": 1, "candidate:accepted": 1,
+                          "candidate:dismissed": 1})
+        logged = self.bot.notes.record(self.bot.meeting_id)["candidates"]
+        self.assertEqual([(x["candidate"], x["status"]) for x in logged],
+                         [("c0a1b2c3d4e5f", "shown"), ("c2", "withheld"), ("c2", "shown"),
+                          ("c0a1b2c3d4e5f", "accepted"), ("c2", "dismissed")])
+        self.assertEqual(self.bot.notes.record(self.bot.meeting_id)["transcript"], [])  # metadata only, no words
+        self.assertEqual(self.bot.room.local_participant.chat, [])  # guests never see a card
+        self.assertEqual(self.channel.sent, [])
+        self.bot.write_status()
+        self.assertEqual(json.loads((self.dir / "bot-status.json").read_text())["candidates"], [])
+
+    async def test_foreign_malformed_and_final_cards_are_ignored(self):
+        self.card(**candidate(status="accepted"))
+        self.card(**candidate(status="shown"))  # final stays final
+        for bad in (candidate("c3", status="spoken"), candidate("c3", kind="lane"), candidate("../x"),
+                    candidate("c3", epoch=True), candidate("c3", epoch="2"), {"id": 7, "status": "shown"}):
+            self.card(**bad)
+        old = VoiceLeg(self.bot, "http://127.0.0.1:9169", "fixture-bearer")
+        old.on_event(json.dumps({"type": "session.mode.candidate", **candidate("c4")}))
+        self.assertEqual(self.bot.pending_candidates(), [])
+        self.assertEqual(self.bot.counts["voice_candidate_ignored"], 8)
+        await self.settle()
+
+
+class CandidateEndpointTests(GatewayRig):
+    """Owner browser -> POST /api/candidate -> request file -> bot -> session.mode.candidate.act on the z0live leg."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.card(**candidate())
+        self.bot.write_status()
+
+    async def act(self, body, bearer=None):
+        return await self.client.post("/api/candidate", headers=self.headers(bearer), json=body)
+
+    def acts(self):
+        return [m for m in self.channel.sent if m["type"] == "session.mode.candidate.act"]
+
+    async def test_owner_lists_and_accepts_and_the_act_reaches_z0live(self):
+        session = await (await self.client.get("/api/session", headers=self.headers(token("owner")))).json()
+        self.assertTrue(session["candidateControl"])
+        listed = await (await self.client.get("/api/candidate", headers=self.headers(token("owner")))).json()
+        self.assertEqual([c["id"] for c in listed["candidates"]], ["c0a1b2c3d4e5f"])
+        response = await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))
+        self.assertEqual((response.status, await response.json()), (200, {"id": "c0a1b2c3d4e5f", "action": "accept"}))
+        self.assertEqual(self.acts(), [{"type": "session.mode.candidate.act", "id": "c0a1b2c3d4e5f",
+                                        "action": "accept", "epoch": 2}])
+        self.card(**candidate(status="accepted"))  # z0live's answer
+        self.bot.write_status()
+        listed = await (await self.client.get("/api/candidate", headers=self.headers(token("owner")))).json()
+        self.assertEqual(listed["candidates"], [])
+        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
+        self.assertEqual(len(self.acts()), 1)  # no double accept
+        await self.settle()
+
+    async def test_owner_dismisses(self):
+        response = await self.act({"id": "c0a1b2c3d4e5f", "action": "dismiss"}, token("owner"))
+        self.assertEqual(response.status, 200)
+        self.assertEqual([a["action"] for a in self.acts()], ["dismiss"])
+        await self.settle()
+
+    async def test_guests_and_unauthenticated_callers_get_403(self):
+        forged = mint(KEYS["key"], "wrong-secret", OWNER, STATE["room"], "owner")
+        for bearer in (token("full", "guest-full"), token("view", "guest-view"), token("owner", "guest-forged"),
+                       forged, "garbage", None):
+            for body in ({"id": "c0a1b2c3d4e5f", "action": "accept"}, {"id": "c0a1b2c3d4e5f", "action": "dismiss"},
+                         {"id": "bogus id", "action": "nope"}):
+                self.assertEqual((await self.act(body, bearer)).status, 403)
+            self.assertEqual((await self.client.get("/api/candidate", headers=self.headers(bearer))).status, 403)
+        self.assertEqual(self.acts(), [])
+        self.assertFalse((self.dir / CANDIDATE_FILE).exists())
+        session = await (await self.client.get("/api/session",
+                                               headers=self.headers(token("full", "guest-full")))).json()
+        self.assertNotIn("candidateControl", session)
+        self.assertNotIn("candidates", session)
+        self.assertEqual([c["status"] for c in self.bot.pending_candidates()], ["shown"])
+        await self.settle()
+
+    async def test_invalid_unknown_and_unavailable(self):
+        for body in ({"id": "c0a1b2c3d4e5f"}, {"id": "c0a1b2c3d4e5f", "action": "approve"},
+                     {"id": "../c0", "action": "accept"}, {"id": 5, "action": "accept"},
+                     {"id": "c0a1b2c3d4e5f", "action": "accept", "epoch": 2}, ["accept"]):
+            self.assertEqual((await self.act(body, token("owner"))).status, 400, body)
+        self.assertEqual((await self.act({"id": "c-unknown", "action": "accept"}, token("owner"))).status, 409)
+        self.channel.readyState = "closed"
+        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
+        self.channel.readyState = "open"
+        self.bot.room.remote_participants.clear()
+        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 409)
+        self.alive = False
+        self.assertEqual((await self.act({"id": "c0a1b2c3d4e5f", "action": "accept"}, token("owner"))).status, 503)
+        self.assertEqual(self.acts(), [])
+        await self.settle()
+
+    async def test_candidate_request_file_is_private_fresh_and_well_formed(self):
+        self.bot.stop.set()
+        rid = write_candidate_request(self.dir, "c0a1b2c3d4e5f", "accept", self.bot.instance)
+        self.assertEqual((self.dir / CANDIDATE_FILE).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(read_candidate_request(self.dir)["id"], rid)
+        os.chmod(self.dir / CANDIDATE_FILE, 0o644)
+        self.assertIsNone(read_candidate_request(self.dir))
+        for cid, action in (("c0", "approve"), ("bad id", "accept")):
+            with self.assertRaises(ValueError):
+                write_candidate_request(self.dir, cid, action, self.bot.instance)
+
+
 class GatewayWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_guest_service_has_no_mode_control(self):
         cloud = {"mode": "cloud", "url": "wss://x-project.livekit.cloud", "room": "test-room", "owner": OWNER}
@@ -537,6 +673,9 @@ class GatewayWiringTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.post("/api/mode", json={"mode": "listening"}, headers={
                     "Host": "guests.example.com", "Authorization": "Bearer " + token(role, identity)})
                 self.assertEqual(response.status, 403)
+                response = await client.post("/api/candidate", json={"id": "c0", "action": "accept"}, headers={
+                    "Host": "guests.example.com", "Authorization": "Bearer " + token(role, identity)})
+                self.assertEqual(response.status, 403)
 
     def test_page_has_a_badge_and_a_hidden_toggle(self):
         page = (Path(__file__).with_name("web_assets") / "index.html").read_text()
@@ -544,6 +683,7 @@ class GatewayWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(page, r'id="mode-controls"[^>]*hidden')
         for mode in MODES:
             self.assertIn(f'data-mode="{mode}"', page)
+        self.assertRegex(page, r'id="candidates"[^>]*hidden')
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ usage: python -m meetings.bot --bootstrap --url ws://127.0.0.1:7880 --owner IDEN
 Secrets arrive as ONE JSON line on stdin (--bootstrap): {"token": <LiveKit JWT>, "voice_bearer": <optional bridge
 credential>}. stdin is closed after the line is read; no secret is read from argv, files or the environment.
 Voice is optional: without --voice-url the voice adapter is never contacted, and the guest/media/notes paths still run.
-Owner audio is held in memory only; nothing but counters (status file) and notes text (--notes-dir) is written.
+Owner audio is held in memory only; nothing but counters and pending ghost cards (status file) and notes text
+(--notes-dir) is written.
 
 Room mode on the owner's 'oai-events' channel (the repos name one mode differently):
     hermes-meetings "owner"     <-> z0live "active"
@@ -25,6 +26,11 @@ Room mode on the owner's 'oai-events' channel (the repos name one mode different
                       applied locally and never sent back; an epoch older than the last one sent is ignored
   z0live -> bot   {"type": "session.mode.note", "text" | "note" | "content": <str>}
                       stored as notes data and shown as one chat line; it triggers nothing
+  z0live -> bot   {"type": "session.mode.candidate", "status": "shown"|"withheld"|"accepted"|"dismissed", "id": <str>,
+                   "kind": "answer"|"ask", "preview": <str>, "request": <str>, "epoch": <int>, "ts": <unix s>}
+                      a ghost card: kept for the owner's browser only (status file -> /api/candidate), never in chat
+  bot -> z0live   {"type": "session.mode.candidate.act", "id": <str>, "action": "accept"|"dismiss", "epoch": <int>}
+                      only for a browser request the gateway proved came from the owner
 """
 from __future__ import annotations
 
@@ -53,7 +59,7 @@ from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSes
 from aiortc.mediastreams import MediaStreamError
 from livekit import rtc
 from .guest_client import GuestHermes
-from .mode_control import read_request
+from .mode_control import CANDIDATE_ID, read_candidate_request, read_request
 from .notes.store import NotesStore
 from .turns import APPROVAL_TOPIC, ApprovalNotices, Turns
 
@@ -78,6 +84,10 @@ ROOM_MODES = {theirs: ours for ours, theirs in Z0LIVE_MODES.items()}
 MODE_ATTRIBUTE = "hermes.mode"  # on the bot participant, so late joiners see it too
 NOTE_SPEAKER = "z0-note"        # never the owner: a model-written note must not become an owner action or ask
 NOTE_MAX, NOTE_CHAT_MAX = 2000, 200
+CANDIDATE_STATUSES = ("shown", "withheld", "accepted", "dismissed")
+CANDIDATE_FINAL = ("accepted", "dismissed")
+CANDIDATE_KINDS = ("answer", "ask")
+CANDIDATE_MEMORY, CANDIDATE_PREVIEW_MAX, CANDIDATE_REQUEST_MAX = 32, 280, 300
 
 
 def one_line(text: str) -> str:
@@ -272,6 +282,8 @@ class VoiceLeg:
             self.on_mode_state(e)
         elif kind == "session.mode.note":
             self.bot.capture_mode_note(self, e)
+        elif kind == "session.mode.candidate":
+            self.bot.capture_candidate(self, e)
         elif kind == "session.closed":
             log("voice.closed", reason=e.get("reason"))
             self.closed = True
@@ -297,6 +309,19 @@ class VoiceLeg:
 
     def sync_mode(self):
         self.send_mode(self.bot.turns.mode)
+
+    def send_candidate_act(self, candidate: str, action: str, epoch: int) -> bool:
+        """Ask z0live to accept or dismiss a ghost card. False when there is no open channel."""
+        if self.closed or not self.dc or getattr(self.dc, "readyState", "") != "open":
+            return False
+        try:
+            self.dc.send(json.dumps({"type": "session.mode.candidate.act", "id": candidate, "action": action,
+                                     "epoch": epoch}))
+        except Exception:  # noqa: BLE001 - a closing channel: the card stays pending
+            self.bot.counts["voice_candidate_failed"] += 1
+            return False
+        self.bot.counts["voice_candidate_sent"] += 1
+        return True
 
     def on_mode_state(self, e):
         """z0live reports its mode (it hears the owner's microphone). Apply it without echoing it back."""
@@ -404,6 +429,10 @@ class Bot:
         # Browser mode requests arrive beside the status file, addressed to this bot instance.
         self.instance = secrets.token_hex(16)
         self.mode_request, self.mode_result = "", None
+        # Ghost cards from z0live (id -> scrubbed card), the owner's browser only; requests arrive like mode requests.
+        self.candidates: dict[str, dict] = {}
+        self.candidate_request, self.candidate_result = "", None
+        self.candidate_logging = asyncio.Lock()
         self.mode_publishing = asyncio.Lock()
         self.hold = int(max(0.0, getattr(a, "owner_hold_s", 0.0)) * SR) * 2  # bytes; 0 = never release early
         self.notices = (ApprovalNotices(self.journal, self.meeting_id, self.owner, self.publish_private, self.counts)
@@ -506,12 +535,77 @@ class Bot:
         while not self.stop.is_set():
             try:
                 self.apply_mode_request()
+                self.apply_candidate_request()
             except OSError as exc:
                 log("mode.request_failed", error=type(exc).__name__)
             try:
                 await asyncio.wait_for(self.stop.wait(), 0.2)
             except asyncio.TimeoutError:
                 pass
+
+    # -- ghost cards ---------------------------------------------------------------------------------------------
+    def capture_candidate(self, leg, event):
+        """A ghost card's transition from z0live. Kept for the owner's browser and counted; never in room chat."""
+        cid, status, kind, epoch = (event.get(k) for k in ("id", "status", "kind", "epoch"))
+        old = self.candidates.get(cid) if isinstance(cid, str) else None
+        if (leg.closed or leg is not self.voice or not isinstance(cid, str) or not CANDIDATE_ID.fullmatch(cid)
+                or status not in CANDIDATE_STATUSES or kind not in CANDIDATE_KINDS
+                or (epoch is not None and type(epoch) is not int)
+                or (old and (old["status"] in CANDIDATE_FINAL or old["kind"] != kind))):
+            self.counts["voice_candidate_ignored"] += 1
+            return
+        card = {"id": cid, "kind": kind, "status": status, "epoch": epoch if type(epoch) is int else 0,
+                "preview": scrub(event.get("preview") if isinstance(event.get("preview"), str) else "",
+                                 CANDIDATE_PREVIEW_MAX),
+                "request": scrub(event.get("request") if isinstance(event.get("request"), str) else "",
+                                 CANDIDATE_REQUEST_MAX),
+                "t": round(time.time(), 3)}
+        if old and not card["preview"]:
+            card["preview"], card["request"] = old["preview"], old["request"]
+        self.candidates.pop(cid, None)
+        self.candidates[cid] = card
+        while len(self.candidates) > CANDIDATE_MEMORY:
+            self.candidates.pop(next(iter(self.candidates)))
+        self.counts["candidate:" + status] += 1
+        log("candidate", id=cid, status=status, kind=kind)
+        if self.notes:
+            self.spawn(self.save_candidate(cid, status, kind, int((time.monotonic() - self.clock) * 1000)))
+
+    async def save_candidate(self, cid, status, kind, at):
+        try:
+            async with self.candidate_logging:  # FIFO: transitions are logged in the order they arrived
+                await asyncio.to_thread(self.notes.log_candidate, self.meeting_id, candidate=cid, status=status,
+                                        kind=kind, at_ms=at)
+        except (KeyError, OSError, ValueError, sqlite3.Error) as exc:
+            self.counts["candidate_log_failed"] += 1
+            log("notes.candidate_failed", error=type(exc).__name__)
+
+    def pending_candidates(self):
+        if not self.voice:  # no z0live call: nothing can be accepted
+            return []
+        return [{k: c[k] for k in ("id", "kind", "status", "preview", "request", "epoch", "t")}
+                for c in self.candidates.values() if c["status"] not in CANDIDATE_FINAL]
+
+    def apply_candidate_request(self):
+        """Apply one browser accept/dismiss. The gateway verified the owner's token; the owner must be in the room,
+        the card pending and the z0live leg open. z0live answers with the card's accepted/dismissed transition."""
+        if not self.a.status_file:
+            return
+        req = read_candidate_request(Path(self.a.status_file).parent)
+        if not req or req["bot"] != self.instance or req["id"] == self.candidate_request:
+            return
+        self.candidate_request = req["id"]
+        card = self.candidates.get(req["candidate"])
+        error = ""
+        if not self.owner_present():
+            error = "owner-absent"
+        elif not card or card["status"] in CANDIDATE_FINAL:
+            error = "unknown"
+        elif not self.voice or not self.voice.send_candidate_act(card["id"], req["action"], card["epoch"]):
+            error = "voice-unavailable"
+        self.candidate_result = {"id": req["id"], "ok": not error, "error": error}
+        self.counts["candidate_request:" + (error or "ok")] += 1
+        self.write_status()
 
     def capture_mode_note(self, leg, event):
         """A brainstorm note from z0live: saved to the notes store and shown as one quiet chat line. Data only."""
@@ -644,6 +738,7 @@ class Bot:
             return
         leg = VoiceLeg(self, self.voice_url, bearer)
         self.voice = leg
+        self.candidates.clear()  # a new z0live call: the old call's ghost cards cannot be acted on
         try:
             await leg.start(self.http)
             self.voice_err = ""
@@ -759,7 +854,8 @@ class Bot:
               "frames_in": dict(self.frames_in), "forwarded_to_voice": dict(self.forwarded),
               "talkspurts": {k: {"spurts": v["spurts"], "seconds": round(v["seconds"], 2)} for k, v in self.talk.items()},
               "counts": dict(self.counts), "meeting_id": self.meeting_id, "mode": self.turns.mode,
-              "instance": self.instance, "mode_result": self.mode_result}
+              "instance": self.instance, "mode_result": self.mode_result,
+              "candidates": self.pending_candidates(), "candidate_result": self.candidate_result}
         tmp = Path(self.a.status_file + ".tmp")
         tmp.write_text(json.dumps(st, ensure_ascii=False))
         tmp.replace(self.a.status_file)

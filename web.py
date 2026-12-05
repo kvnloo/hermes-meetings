@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlsplit
 
-from .mode_control import MODES, BotModes, ModeRefused, ModeUnavailable
+from .mode_control import CANDIDATE_ACTIONS, MODES, BotModes, ModeRefused, ModeUnavailable, is_candidate_id
 from .server import Meetings, TAILNET, mint, tailnet_ip
 
 ASSETS = Path(__file__).with_name('web_assets')
@@ -185,7 +185,8 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
                turbo_product=None, live_turbo_room=None, modes=None):
     """Build one dedicated aiohttp app. Optional notes(claims) returns owner-only JSON.
 
-    Optional modes has current() -> mode or None, and async set(mode) -> applied mode (see mode_control.BotModes)."""
+    Optional modes has current() -> mode or None, and async set(mode) -> applied mode (see mode_control.BotModes);
+    with candidates() -> list and async act(id, action), the owner also gets ghost cards (/api/candidate)."""
     import aiohttp
     from aiohttp import web
     from yarl import URL
@@ -350,15 +351,21 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
                 result['mode'] = mode
             if role == 'owner':
                 result['modeControl'] = True
+                if hasattr(modes, 'act'):
+                    result['candidateControl'] = True
         return web.json_response(result)
 
-    async def set_mode(request):
+    def owner_only(request):
         try:
             claims, _ = authorize(request)
         except web.HTTPUnauthorized:  # every caller who is not the proven owner gets the same refusal
             raise web.HTTPForbidden() from None
         if public_guest or claims['attributes']['hermes.role'] != 'owner':
             raise web.HTTPForbidden()
+        return claims
+
+    async def set_mode(request):
+        owner_only(request)
         if modes is None:
             raise web.HTTPNotFound()
         if request.content_type != 'application/json':
@@ -376,6 +383,30 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
         except (ModeUnavailable, OSError):
             raise web.HTTPServiceUnavailable() from None
         return web.json_response({'mode': mode})
+
+    async def candidate(request):
+        """Ghost cards: GET lists the pending ones, POST {id, action} accepts or dismisses one. Owner only (403)."""
+        owner_only(request)
+        if modes is None or not hasattr(modes, 'act'):
+            raise web.HTTPNotFound()
+        if request.method == 'GET':
+            return web.json_response({'candidates': await asyncio.to_thread(modes.candidates)})
+        if request.content_type != 'application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data = await request.json()
+            if (not isinstance(data, dict) or set(data) != {'id', 'action'} or not is_candidate_id(data['id'])
+                    or data['action'] not in CANDIDATE_ACTIONS):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest() from None
+        try:
+            await modes.act(data['id'], data['action'])
+        except ModeRefused:
+            raise web.HTTPConflict() from None
+        except (ModeUnavailable, OSError):
+            raise web.HTTPServiceUnavailable() from None
+        return web.json_response({'id': data['id'], 'action': data['action']})
 
     async def turbo_route(request):
         assert turbo is not None
@@ -526,6 +557,8 @@ def create_app(*, state, keys, origin, notes: Callable[[dict], Any] | None = Non
         app.router.add_get(path, asset)
     app.router.add_get('/api/session', session_info, allow_head=False)
     app.router.add_post('/api/mode', set_mode)
+    app.router.add_get('/api/candidate', candidate, allow_head=False)
+    app.router.add_post('/api/candidate', candidate)
     if turbo is not None:
         app.router.add_get('/api/turbo', turbo_route, allow_head=False)
         for path in ('/api/turbo', '/api/turbo/consent', '/api/turbo/cancel-deep'):
