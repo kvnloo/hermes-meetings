@@ -87,6 +87,17 @@ def test_several_rooms_need_a_room_id(service, pages, call, paired):
     assert "No paired Room" in err(call("room_status", {"text": "x", "roomId": "T" * 22}))
 
 
+def test_waiting_on_one_room_ignores_news_from_another(service, pages, call, paired):
+    other = pages()
+    other.hello(room="S" * 22)
+    other.approve(service)
+    other.send(transcript("noise from the other room"))
+    time.sleep(0.3)
+    started = time.monotonic()
+    call("room_context", {"roomId": "R" * 22, "wait_seconds": 1})
+    assert time.monotonic() - started >= 0.9
+
+
 def test_two_tabs_of_one_room_get_one_copy(service, pages, call, paired):
     newer = pages()
     newer.hello()
@@ -180,6 +191,16 @@ def test_echo_targets_what_was_selected_when_speaking_started(service, paired, c
                              "target": value["target"]}
     paired.sync(service, transcript("now this one"))
     assert ok(call("room_echo", {"intent": "i"}))["target"]["cardIds"] == ["c9"]
+
+
+def test_an_abandoned_utterance_does_not_pin_the_selection(service, paired, call, monkeypatch):
+    from hermes_room import rooms
+    paired.sync(service, context([card("c1")]))
+    paired.sync(service, transcript("um", final=False))
+    monkeypatch.setattr(rooms, "FREEZE_SECONDS", 0.0)
+    paired.sync(service, context([card("c2")]))
+    paired.sync(service, transcript("this one"))
+    assert ok(call("room_echo", {"intent": "i"}))["target"]["cardIds"] == ["c2"]
 
 
 def test_someone_elses_speech_is_never_the_owners(service, paired, call):

@@ -26,6 +26,7 @@ MAX_TRANSCRIPTS = 200
 MAX_PEER_CARDS = 200
 MAX_RUNS = 50
 DENIAL_COOLDOWN = 60.0
+FREEZE_SECONDS = 60.0  # an utterance that never turns final must not pin the selection forever
 
 
 class LinkClosed(RuntimeError):
@@ -70,6 +71,7 @@ class Room:
     peer_cards: "OrderedDict[tuple[str, str], dict]" = field(default_factory=OrderedDict)
     transcripts: deque = field(default_factory=lambda: deque(maxlen=MAX_TRANSCRIPTS))
     frozen: Optional[dict] = None  # selection captured when the owner started speaking
+    frozen_at: float = 0.0
     runs: "OrderedDict[str, Run]" = field(default_factory=OrderedDict)
     authored: "OrderedDict[str, dict]" = field(default_factory=OrderedDict)  # cards this agent proposed
     hand: Optional[str] = None
@@ -232,8 +234,8 @@ class RoomHub:
         is_owner = msg["isOwner"] and msg["speakerPeerId"] == tab.peer_id
         if tab.shell == "meet" and not is_owner:
             raise protocol.ProtocolError("meet shell may send the owner's microphone only", protocol.CLOSE_FORBIDDEN)
-        if is_owner and room.frozen is None:
-            room.frozen = room.selection_target()  # speaking freezes the selection
+        if is_owner and (room.frozen is None or time.monotonic() - room.frozen_at > FREEZE_SECONDS):
+            room.frozen, room.frozen_at = room.selection_target(), time.monotonic()  # speaking freezes it
         if not msg["final"]:
             return
         room.seq += 1
@@ -302,8 +304,9 @@ class RoomHub:
 
     # ── agent reads ──────────────────────────────────────────────────────
 
-    def has_news(self) -> bool:
-        return any(r.tab() and r.version > r.delivered_version for r in self.rooms.values())
+    def has_news(self, room_id: str = "") -> bool:
+        return any(r.tab() and r.version > r.delivered_version and (not room_id or r.key[0] == room_id)
+                   for r in self.rooms.values())
 
     def snapshot(self, room: Room) -> tuple[dict, dict]:
         """``(trusted, untrusted)`` views of a room, marking them delivered. ``trusted`` holds only bridge

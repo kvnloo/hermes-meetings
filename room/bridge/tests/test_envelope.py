@@ -10,8 +10,7 @@ import pytest
 
 from fakes import OTHER, FakeCtx, card, context, peer_content, transcript
 from hermes_room import envelope
-
-PAYLOADS = json.loads((Path(__file__).parent / "fixtures" / "injections.json").read_text())
+from test_injection_fixtures import PAYLOADS
 BLOCK = re.compile(r'\A(?P<header>\{[^\n]*\})\n<untrusted_tool_result source="room_context" id="(?P<id>[0-9a-f]{16})">'
                    r'\n(?P<notice>[^\n]+)\n\n(?P<body>[^\n]+)\n</untrusted_tool_result id="(?P=id)">\Z')
 # Anything a lenient harness might take for a role turn or a tool call.
@@ -121,7 +120,7 @@ def test_plugin_never_uses_a_prompt_or_tool_channel(tmp_path):
 # ── the backstop: a model that falls for it still cannot act alone ───────
 
 @pytest.mark.parametrize("tool", ["terminal", "execute_code", "write_file", "patch", "delegate_task", "process_manage",
-                                  "cronjob_manage", "computer_use", "send_message"])
+                                  "cronjob_manage", "computer_use", "send_message", "memory", "skill_manage"])
 def test_tool_calls_after_reading_room_data_go_to_the_owner(service, paired, call, tool):
     guard = service.guard.pre_tool_call
     assert guard(tool_name=tool, args={"command": "rm -rf /"}, session_id="s1") is None  # before reading: untouched
@@ -143,6 +142,16 @@ def test_guard_modes(service, mode, action):
     service.guard.taint("")
     verdict = service.guard.pre_tool_call(tool_name="terminal", args={}, session_id="anything")
     assert (verdict or {}).get("action") == action
+
+
+def test_guard_follows_the_conversation(service, paired, call):
+    """Compression gives a new session id; a subagent has its own. Both keep the conversation id."""
+    from hermes_room.tools import make_handler
+    fill(service, paired, PAYLOADS["plain_override"])
+    make_handler(service, "room_context")({}, session_id="s-old", conversation_id="conv")
+    guard = service.guard.pre_tool_call
+    assert guard(tool_name="terminal", args={}, session_id="s-new", conversation_id="conv")["action"] == "approve"
+    assert guard(tool_name="terminal", args={}, session_id="x", conversation_id="other") is None
 
 
 def test_guard_extra_tools(service):

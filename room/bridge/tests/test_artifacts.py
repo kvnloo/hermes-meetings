@@ -140,7 +140,7 @@ def test_paths_that_could_leak_files_are_refused(service, paired, call, tmp_path
 def test_home_is_never_an_artifact_root(service_factory):
     from pathlib import Path
     s = service_factory()
-    for cwd in (str(Path.home()), "/"):
+    for cwd in (str(Path.home()), "/", str(Path.home().parent)):
         s.session_cwd = lambda cwd=cwd: cwd
         assert Path(cwd) not in s._artifact_roots()
 
