@@ -5,12 +5,20 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execSync } from "node:child_process";
 import { cpus, totalmem } from "node:os";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const STICKIES = 2000, ARTIFACTS = 30, ANIM_MS = 4000;
+const STICKIES = 2000, ARTIFACTS = 30, ANIM_MS = 4000, REPS = 3;
 
-type Stats = { fps: number; p50: number; p95: number; max: number; jank: number; longTasks: number; frames: number };
+type Stats = { fps: number; p50: number; p95: number; max: number; jank: number; longTasks: number; frames: number; fpsMin?: number; fpsMax?: number };
+
+/** Run an animation REPS times; report the median-FPS run plus the FPS range. */
+async function measure(page: Page, kind: "pan" | "zoom"): Promise<Stats> {
+  const runs: Stats[] = [];
+  for (let i = 0; i < REPS; i++) runs.push(await animate(page, kind));
+  runs.sort((a, b) => a.fps - b.fps);
+  return { ...runs[Math.floor(runs.length / 2)], fpsMin: runs[0].fps, fpsMax: runs[runs.length - 1].fps };
+}
 type Row = { scenario: string; cull: string; pan: Stats; zoom: Stats; domNodes: number; liveIframes: number };
 
 async function seed(page: Page) {
@@ -98,12 +106,23 @@ async function animate(page: Page, kind: "pan" | "zoom"): Promise<Stats> {
   }, { kind, ms: ANIM_MS });
 }
 
+/** Aggregate CPU jiffies from /proc/stat: [busy, idle, steal, total]. */
+function cpuStat(): number[] {
+  try {
+    const f = readFileSync("/proc/stat", "utf8").split("\n")[0].trim().split(/\s+/).slice(1).map(Number);
+    const [user, nice, system, idle, iowait, irq, softirq, steal] = f;
+    const total = f.slice(0, 8).reduce((a, b) => a + b, 0);
+    return [user + nice + system + irq + softirq, idle + iowait, steal, total];
+  } catch { return [0, 0, 0, 0]; }
+}
+
 const counts = (page: Page) => page.evaluate(() => ({
   domNodes: document.querySelectorAll(".react-flow__node").length,
   liveIframes: document.querySelectorAll('.card-artifact iframe[sandbox="allow-scripts"]').length,
 }));
 
 test("perf spike: 2,000 stickies + 30 live artifact iframes", async ({ browser }) => {
+  const cpu0 = cpuStat();
   const rows: Row[] = [];
   const seeds: Record<string, unknown>[] = [];
   let liveAll = 0, liveMs = 0;
@@ -117,29 +136,37 @@ test("perf spike: 2,000 stickies + 30 live artifact iframes", async ({ browser }
     seeds.push({ cull, ...s });
 
     // Scenario A: the 30-artifact block filling the view (zoom 0.4): all 30 iframes live
+    const live = await page.evaluate(async (n) => {
+      const t0 = performance.now();
+      (window as any).__room.rf.setViewport({ x: -3000 * 0.4 + 20, y: -2500 * 0.4 + 20, zoom: 0.4 });
+      while ((window as any).__live.size < n && performance.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 5));
+      return { ms: performance.now() - t0, n: (window as any).__live.size };
+    }, ARTIFACTS);
+    expect(live.n).toBe(ARTIFACTS);
+    if (cull === "auto") { liveMs = Math.round(live.ms); liveAll = live.n; }
     await setView(page, { x: -3000 * 0.4 + 20, y: -2500 * 0.4 + 20, zoom: 0.4 });
-    const t0 = Date.now();
-    await expect.poll(() => page.evaluate(() => (window as any).__live.size), { timeout: 30000 }).toBe(ARTIFACTS);
-    if (cull === "auto") { liveMs = Date.now() - t0; liveAll = await page.evaluate(() => (window as any).__live.size); }
     const cA = await counts(page);
     expect(cA.liveIframes).toBe(ARTIFACTS);
-    rows.push({ scenario: "30 artifacts in view (zoom 0.4)", cull, pan: await animate(page, "pan"), zoom: await animate(page, "zoom"), ...cA });
+    rows.push({ scenario: "30 artifacts in view (zoom 0.4)", cull, pan: await measure(page, "pan"), zoom: await measure(page, "zoom"), ...cA });
 
     // Scenario B: whole board in view (zoom 0.1): 2,030 cards on screen, 30 iframes live
     await setView(page, { x: 10, y: 10, zoom: 0.1 });
     const cB = await counts(page);
-    rows.push({ scenario: "whole board in view (zoom 0.1)", cull, pan: await animate(page, "pan"), zoom: await animate(page, "zoom"), ...cB });
+    rows.push({ scenario: "whole board in view (zoom 0.1)", cull, pan: await measure(page, "pan"), zoom: await measure(page, "zoom"), ...cB });
 
     // Scenario C: working zoom 1.0 in a sticky-only area
     await setView(page, { x: -200, y: -200, zoom: 1 });
     const cC = await counts(page);
-    rows.push({ scenario: "stickies at zoom 1.0", cull, pan: await animate(page, "pan"), zoom: await animate(page, "zoom"), ...cC });
+    rows.push({ scenario: "stickies at zoom 1.0", cull, pan: await measure(page, "pan"), zoom: await measure(page, "zoom"), ...cC });
 
     const heap = await page.evaluate(() => (performance as any).memory?.usedJSHeapSize ?? 0);
     seeds[seeds.length - 1].heapMB = Math.round(heap / 1048576);
     await ctx.close();
   }
 
+  const cpu1 = cpuStat();
+  const dt = cpu1[3] - cpu0[3] || 1;
+  const cpuNote = `whole-VM CPU during the run: busy ${Math.round(((cpu1[0] - cpu0[0]) / dt) * 100)}%, steal ${Math.round(((cpu1[2] - cpu0[2]) / dt) * 1000) / 10}% (from /proc/stat)`;
   // ------------------------------------------------------------ write PERF.md
   const sh = (c: string) => { try { return execSync(c, { encoding: "utf8" }).trim(); } catch { return "n/a"; } };
   const machine = [
@@ -148,13 +175,13 @@ test("perf spike: 2,000 stickies + 30 live artifact iframes", async ({ browser }
     `- OS: ${sh("uname -sr")}; ${sh(". /etc/os-release && echo $PRETTY_NAME")}`,
     `- Browser: Chromium ${browser.version()} (Playwright headless shell, software compositing — no GPU)`,
     `- Viewport: 1440×900, DPR 1`,
+    `- Load: ${cpuNote}`,
     `- Build: \`vite build\` (production) served by \`vite preview\``,
   ].join("\n");
-  const fmt = (s: Stats) => `${s.fps} | ${s.p50} / ${s.p95} / ${s.max} | ${s.jank}% | ${s.longTasks}`;
   const table = [
-    "| scenario | culling | DOM nodes | live iframes | pan FPS | pan frame ms p50/p95/max | pan >34ms | pan long tasks | zoom FPS | zoom frame ms p50/p95/max | zoom >34ms | zoom long tasks |",
+    "| scenario | culling | DOM nodes | live iframes | pan FPS (min–max) | pan frame ms p50/p95/max | pan >34ms | pan long tasks | zoom FPS (min–max) | zoom frame ms p50/p95/max | zoom >34ms | zoom long tasks |",
     "|---|---|---|---|---|---|---|---|---|---|---|---|",
-    ...rows.map((r) => `| ${r.scenario} | ${r.cull === "auto" ? "on (auto >400 cards)" : "off"} | ${r.domNodes} | ${r.liveIframes} | ${fmt(r.pan).split(" | ").slice(0, 1)} | ${fmt(r.pan).split(" | ").slice(1, 2)} | ${r.pan.jank}% | ${r.pan.longTasks} | ${r.zoom.fps} | ${r.zoom.p50} / ${r.zoom.p95} / ${r.zoom.max} | ${r.zoom.jank}% | ${r.zoom.longTasks} |`),
+    ...rows.map((r) => `| ${r.scenario} | ${r.cull === "auto" ? "on (auto >400 cards)" : "off"} | ${r.domNodes} | ${r.liveIframes} | ${r.pan.fps} (${r.pan.fpsMin}–${r.pan.fpsMax}) | ${r.pan.p50} / ${r.pan.p95} / ${r.pan.max} | ${r.pan.jank}% | ${r.pan.longTasks} | ${r.zoom.fps} (${r.zoom.fpsMin}–${r.zoom.fpsMax}) | ${r.zoom.p50} / ${r.zoom.p95} / ${r.zoom.max} | ${r.zoom.jank}% | ${r.zoom.longTasks} |`),
   ].join("\n");
   const seedTable = [
     "| culling | seed commit (Loro txn, 2,030 cards) ms | seed → first painted frame ms | JS heap after run MB |",
@@ -163,8 +190,10 @@ test("perf spike: 2,000 stickies + 30 live artifact iframes", async ({ browser }
   ].join("\n");
   const md = `# Room canvas perf spike
 
-Generated by \`npm run test:perf\` (\`e2e/perf.spec.ts\`) on ${new Date().toISOString().slice(0, 10)}. Numbers are from
-one run; rerun to refresh. Do not hand-edit the tables.
+Generated by \`npm run test:perf\` (\`e2e/perf.spec.ts\`) on ${new Date().toISOString().slice(0, 10)}. Each pan/zoom
+cell is the median-FPS run of ${REPS} back-to-back runs (FPS range in brackets); frame-time columns are
+from that median run. Run-to-run variance on this shared VM is large on the heaviest rows. Rerun to
+refresh; do not hand-edit the tables.
 
 ## Machine
 
@@ -185,8 +214,8 @@ ${machine}
 
 ${seedTable}
 
-- All ${ARTIFACTS} artifact iframes reported live (posted their first message) ${liveMs} ms after the
-  viewport moved onto the artifact block (${liveAll}/${ARTIFACTS} live).
+- Viewport moved onto the artifact block → all ${ARTIFACTS} iframes mounted, parsed their srcdoc and
+  posted their first message: ${liveMs} ms (${liveAll}/${ARTIFACTS} live; culling on).
 - Echo paint (separate e2e test \`e2e/echo.spec.ts\`): \`eos_to_card_paint_ms\` is logged per echo;
   the test asserts ≤ 500 ms.
 
@@ -199,6 +228,8 @@ ${table}
 - "culling" = React Flow \`onlyRenderVisibleElements\`; the page turns it on automatically above
   400 cards (\`?cull=0|1\` overrides). Off-viewport artifacts are unmounted (no iframe) when culled and
   show their snapshot (or a placeholder) when not culled; only iframes intersecting the viewport are live.
+- Long tasks = 0 while frame p95 is high suggests the cost sits in rendering (style/layout/paint/
+  raster) rather than script tasks; not confirmed with a trace.
 - Headless Chromium here composites in software. A laptop with a GPU should do better on the
   iframe-heavy rows; the sticky-only rows are mostly main-thread (React + layout) bound.
 `;

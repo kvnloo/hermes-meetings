@@ -5,7 +5,7 @@ import { tryRule, useBlobUrl, useRoom } from "../app/ctx";
 import { ui, useUi } from "../app/ui";
 import { receiptLine } from "../model/rules";
 import type { Card, CodeData, ImageData, LinkData, PollData, ReceiptData, StickyData, StrokeData } from "../model/types";
-import { youtubeId } from "../model/playback";
+import { safeUrl, youtubeId } from "../model/playback";
 import { AuthorBadge, CardShell } from "./shell";
 
 export type CardNodeData = { card: Card };
@@ -104,15 +104,16 @@ export const LinkNode = memo(function LinkNode({ data, selected }: CardNodeProps
   const c = data.card;
   const ctx = useRoom();
   const d = c.data as LinkData;
-  const yt = d.embed === "youtube" || youtubeId(d.url) ? youtubeId(d.url) : null;
+  const href = safeUrl(d.url);
+  const yt = href ? youtubeId(href) : null;
   const watch = () => tryRule(ctx, () => ctx.room.create(ctx.me, {
     type: "video", x: c.x + c.w + 30, y: c.y,
-    data: { src: d.url, playback: { playing: false, positionSec: 0, rate: 1, setAt: Date.now(), setBy: ctx.me.peerId } },
+    data: { src: href, playback: { playing: false, positionSec: 0, rate: 1, setAt: Date.now(), setBy: ctx.me.peerId } },
   }));
   return (
     <CardShell card={c} selected={selected} header={
       <div className="card-head">
-        <a href={d.url} target="_blank" rel="noopener noreferrer" className="nodrag">{d.title ?? d.url}</a>
+        {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="nodrag">{d.title ?? href}</a> : <span title="blocked: not an http(s) URL">{d.title ?? String(d.url)}</span>}
         {yt && <button className="nodrag" onClick={watch}>Watch together</button>}
       </div>}>
       {yt ? (

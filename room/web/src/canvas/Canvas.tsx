@@ -149,7 +149,8 @@ export function Canvas({ apiRef, cull: cullProp }: { apiRef: React.MutableRefObj
     ctx.registerFocus((id: string) => {
       const c = room.card(id);
       if (!c) return;
-      setSelected(new Set([id]));
+      // defer: a click inside another card (e.g. receipt "reopen") selects that card first
+      requestAnimationFrame(() => setSelected(new Set([id])));
       void rf.fitBounds({ x: c.x, y: c.y, width: c.w, height: c.h }, { padding: 0.5, duration: 250 });
     });
   }, [rf, room, ctx]);

@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { tryRule, useBlobUrl, useRoom } from "../app/ctx";
-import { expectedPosition, youtubeId } from "../model/playback";
+import { expectedPosition, safeUrl, youtubeId } from "../model/playback";
 import type { BlobRef, Card, Playback, VideoData } from "../model/types";
 import type { CardNodeProps } from "./basic";
 import { CardShell } from "./shell";
@@ -147,11 +147,12 @@ export const VideoNode = memo(function VideoNode({ data, selected }: CardNodePro
   const d = c.data as VideoData;
   const isRef = typeof d.src === "object" && d.src !== null;
   const blobUrl = useBlobUrl(isRef ? (d.src as BlobRef) : null);
-  const yt = !isRef ? youtubeId(d.src as string) : null;
+  const url = !isRef ? safeUrl(d.src) : null;
+  const yt = url ? youtubeId(url) : null;
   return (
     <CardShell card={c} selected={selected}>
       {yt ? <YouTubeVideo card={c} id={yt} /> : isRef ? (blobUrl ? <BlobOrUrlVideo card={c} src={blobUrl} /> : <div className="placeholder">loading video…</div>)
-        : <BlobOrUrlVideo card={c} src={d.src as string} />}
+        : url ? <BlobOrUrlVideo card={c} src={url} /> : <div className="placeholder">blocked: not an http(s) URL</div>}
     </CardShell>
   );
 });

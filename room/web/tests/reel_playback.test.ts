@@ -56,3 +56,13 @@ describe("JSON Canvas export", () => {
     expect(md).toContain("1970-01-01T00:00:00.000Z — **Pick B** — Ana (cards: s)");
   });
 });
+
+describe("safeUrl", async () => {
+  const { safeUrl } = await import("../src/model/playback");
+  it("allows only http(s)", () => {
+    expect(safeUrl("https://a.example/x")).toBe("https://a.example/x");
+    expect(safeUrl("javascript:alert(1)")).toBe(null);
+    expect(safeUrl("data:text/html,hi")).toBe(null);
+    expect(safeUrl(42)).toBe(null);
+  });
+});

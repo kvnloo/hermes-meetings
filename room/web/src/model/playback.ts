@@ -27,3 +27,12 @@ export function youtubeId(url: string): string | null {
   } catch { /* not a URL */ }
   return null;
 }
+
+/** Only http(s) URLs from the doc are ever used as links/media (doc content is untrusted). */
+export function safeUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch { return null; }
+}
