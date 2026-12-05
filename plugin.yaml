@@ -5,7 +5,7 @@ kind: standalone
 description: Private LiveKit meeting rooms, with optional media bot and local notes.
 requires_hermes: ">=0.23.5"
 license: GPL-3.0-only
-author: Kevin Rajan (kvnloo)
+author: kvnloo
 provides_tools: [meetings_start, meetings_invite, meetings_status, meetings_leave, meetings_notes, meetings_recall]
 requires_env:
   - {name: MEETINGS_VOICE_TOKEN, required: false, description: "Optional token for the separately run loopback voice bridge."}

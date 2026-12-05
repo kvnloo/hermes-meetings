@@ -54,12 +54,12 @@ test('the documented loopback HTTP origin signals over ws:// to the same host', 
 });
 
 test('the private HTTPS origin signals over wss:// to the same host', () => {
-  assert.equal(signalUrl(at('https://box.tail1.ts.net:9443/'), true), 'wss://box.tail1.ts.net:9443');
+  assert.equal(signalUrl(at('https://box.example.ts.net:9443/'), true), 'wss://box.example.ts.net:9443');
 });
 
 test('no join over plain HTTP off loopback or outside a secure context', () => {
-  assert.equal(signalUrl(at('http://box.tail1.ts.net:9443/'), true), null);
+  assert.equal(signalUrl(at('http://box.example.ts.net:9443/'), true), null);
   assert.equal(signalUrl(at('http://100.64.0.11:9443/'), true), null);
   assert.equal(signalUrl(at('http://127.0.0.1:9555/'), false), null);
-  assert.equal(signalUrl(at('https://box.tail1.ts.net:9443/'), false), null);
+  assert.equal(signalUrl(at('https://box.example.ts.net:9443/'), false), null);
 });

@@ -105,7 +105,7 @@ class EventTests(Base):
         self.assertIn(f"UID:{KEY}@meetings.local", lines)
 
     def test_ics_cannot_inject_properties(self):
-        self.dest.event(dict(EVENT, summary="a\r\nATTENDEE:mailto:x@example.invalid"), KEY)
+        self.dest.event(dict(EVENT, summary="a\r\nATTENDEE:mailto:user@example.com"), KEY)
         lines = (self.root / "events" / (KEY + ".ics")).read_text().split("\r\n")
         self.assertFalse(any(line.startswith("ATTENDEE") for line in lines))
 
